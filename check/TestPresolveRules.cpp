@@ -1470,8 +1470,6 @@ TEST_CASE("test-impl-aware-clique-extraction", "[highs_test_presolve_rules]") {
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // cliques are only added once cliques have been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // manually populate VLBs and implications (normally done by probing)
   HighsImplications& implications = mipsolver.mipdata_->implications;
@@ -1551,8 +1549,6 @@ TEST_CASE("test-impl-aware-conflict-clique", "[highs_test_presolve_rules]") {
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // cliques are only added once cliques have been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // VLBs: y >= 3*x0, y >= 3*x1
   HighsImplications& implications = mipsolver.mipdata_->implications;
@@ -1576,6 +1572,181 @@ TEST_CASE("test-impl-aware-conflict-clique", "[highs_test_presolve_rules]") {
   // x0=1 and x1=1 can't coexist
   HighsCliqueTable& cliquetable = mipsolver.mipdata_->cliquetable;
   REQUIRE(cliquetable.haveCommonClique({0, 1}, {1, 1}));
+
+  HighsTaskExecutor::shutdown(true);
+}
+
+TEST_CASE("test-impl-aware-clique-fixing", "[highs_test_presolve_rules]") {
+  // a clique added by the impl-aware propagation implies a fixing, while the
+  // domain is not set up for propagation (as after shrinkProblem in the main
+  // presolve loop). the fixing must be derived and applied by presolve.
+  //
+  // as in test-impl-aware-conflict-clique, x0 + x1 <= 1 is found. the clique
+  // table already contains x0 + (1 - x1) <= 1, so x0 = 0
+  HighsLp lp;
+  lp.num_col_ = 4;
+  lp.num_row_ = 1;
+  lp.sense_ = ObjSense::kMinimize;
+  lp.col_cost_ = {0, 0, 0, 0};
+  lp.col_lower_ = {0, 0, 0, 0};
+  lp.col_upper_ = {1, 1, 10, 10};
+  lp.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger,
+                     HighsVarType::kContinuous, HighsVarType::kContinuous};
+  lp.row_lower_ = {-kHighsInf};
+  lp.row_upper_ = {12};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 4;
+  lp.a_matrix_.num_row_ = 1;
+  lp.a_matrix_.start_ = {0, 1, 2, 3, 3};
+  lp.a_matrix_.index_ = {0, 0, 0};
+  lp.a_matrix_.value_ = {4, 4, 1};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.setOptionValue("presolve_rule_test",
+                       kPresolveRuleImplAwareConstrPropagation);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  // no setupDomainPropagation
+
+  // x0 + (1 - x1) <= 1
+  HighsCliqueTable& cliquetable = mipsolver.mipdata_->cliquetable;
+  std::vector<HighsCliqueTable::CliqueVar> clique = {{0, 1}, {1, 0}};
+  cliquetable.addClique(mipsolver, clique.data(), 2);
+  REQUIRE(cliquetable.haveCommonClique({0, 1}, {1, 0}));
+
+  // VLBs: y >= 3*x0, y >= 3*x1
+  HighsImplications& implications = mipsolver.mipdata_->implications;
+  implications.addVLB(2, 0, 3.0, 0.0);
+  implications.addVLB(2, 1, 3.0, 0.0);
+  // x0=1 => z >= 6, x1=1 => z <= 4
+  implications.addImplication(0, 1, 3,
+                              HighsImplications::Implication{6.0, kHighsInf});
+  implications.addImplication(1, 1, 3,
+                              HighsImplications::Implication{-kHighsInf, 4.0});
+
+  presolve::HighsPostsolveStack& postsolve_stack =
+      mipsolver.mipdata_->postSolveStack;
+
+  presolve::HPresolve presolve;
+  presolve.setInput(mipsolver, -1);
+  REQUIRE(presolve.okSetupPresolveDataStructures());
+  HighsModelStatus status = presolve.run(postsolve_stack);
+  REQUIRE(status == HighsModelStatus::kNotset);
+
+  // x0 is fixed to 0 and removed by presolve
+  for (HighsInt j = 0; j < mipsolver.model_->num_col_; j++)
+    REQUIRE(postsolve_stack.getOrigColIndex(j) != 0);
+  HighsSolution sol;
+  sol.value_valid = true;
+  sol.col_value.assign(mipsolver.model_->num_col_, 0.0);
+  postsolve_stack.undoPrimal(options, sol);
+  REQUIRE(sol.col_value[0] == 0.0);
+
+  HighsTaskExecutor::shutdown(true);
+}
+
+TEST_CASE("test-impl-aware-clique-fixing-sub-mip",
+          "[highs_test_presolve_rules]") {
+  // as test-impl-aware-clique-fixing, but in a sub-MIP that inherits
+  // x0 + (1 - x1) <= 1 from the clique table of its parent, before its own
+  // cliques are extracted
+  HighsLp lp;
+  lp.num_col_ = 4;
+  lp.num_row_ = 1;
+  lp.sense_ = ObjSense::kMinimize;
+  lp.col_cost_ = {0, 0, 0, 0};
+  lp.col_lower_ = {0, 0, 0, 0};
+  lp.col_upper_ = {1, 1, 10, 10};
+  lp.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger,
+                     HighsVarType::kContinuous, HighsVarType::kContinuous};
+  lp.row_lower_ = {-kHighsInf};
+  lp.row_upper_ = {12};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 4;
+  lp.a_matrix_.num_row_ = 1;
+  lp.a_matrix_.start_ = {0, 1, 2, 3, 3};
+  lp.a_matrix_.index_ = {0, 0, 0};
+  lp.a_matrix_.value_ = {4, 4, 1};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.setOptionValue("presolve_rule_test",
+                       kPresolveRuleImplAwareConstrPropagation);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  // the parent with x0 + (1 - x1) <= 1 in its clique table
+  HighsMipSolver parent(callback, options, lp, solution);
+  parent.timer_.start();
+  profiling.initialize(parent.timer_, true, true);
+  parent.setProfiling(&profiling);
+  parent.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(parent));
+  parent.mipdata_->init();
+  std::vector<HighsCliqueTable::CliqueVar> clique = {{0, 1}, {1, 0}};
+  parent.mipdata_->cliquetable.addClique(parent, clique.data(), 2);
+
+  // the sub-MIP
+  HighsMipSolver mipsolver(callback, options, lp, solution, true, 1);
+  mipsolver.clqtableinit = &parent.mipdata_->cliquetable;
+  HighsProfiling subProfiling;
+  mipsolver.timer_.start();
+  subProfiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&subProfiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  REQUIRE(mipsolver.mipdata_->cliquetable.haveCommonClique({0, 1}, {1, 0}));
+  REQUIRE(!mipsolver.mipdata_->cliquesExtracted);
+
+  // VLBs: y >= 3*x0, y >= 3*x1
+  HighsImplications& implications = mipsolver.mipdata_->implications;
+  implications.addVLB(2, 0, 3.0, 0.0);
+  implications.addVLB(2, 1, 3.0, 0.0);
+  // x0=1 => z >= 6, x1=1 => z <= 4
+  implications.addImplication(0, 1, 3,
+                              HighsImplications::Implication{6.0, kHighsInf});
+  implications.addImplication(1, 1, 3,
+                              HighsImplications::Implication{-kHighsInf, 4.0});
+
+  presolve::HighsPostsolveStack& postsolve_stack =
+      mipsolver.mipdata_->postSolveStack;
+
+  presolve::HPresolve presolve;
+  presolve.setInput(mipsolver, -1);
+  REQUIRE(presolve.okSetupPresolveDataStructures());
+  HighsModelStatus status = presolve.run(postsolve_stack);
+  REQUIRE(status == HighsModelStatus::kNotset);
+
+  // x0 is fixed to 0 and removed by presolve
+  for (HighsInt j = 0; j < mipsolver.model_->num_col_; j++)
+    REQUIRE(postsolve_stack.getOrigColIndex(j) != 0);
+  HighsSolution sol;
+  sol.value_valid = true;
+  sol.col_value.assign(mipsolver.model_->num_col_, 0.0);
+  postsolve_stack.undoPrimal(options, sol);
+  REQUIRE(sol.col_value[0] == 0.0);
 
   HighsTaskExecutor::shutdown(true);
 }
@@ -1729,9 +1900,6 @@ TEST_CASE("test-impl-aware-paper-example-3-5", "[highs_test_presolve_rules]") {
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // fixings are only propagated through the clique table once cliques have
-  // been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // cliques from (24a), (24b), (24e)
   HighsCliqueTable& cliquetable = mipsolver.mipdata_->cliquetable;
@@ -1831,9 +1999,6 @@ TEST_CASE("test-impl-aware-paper-example-3-5-geq",
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // fixings are only propagated through the clique table once cliques have
-  // been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // cliques from (24a), (24b), (24e)
   HighsCliqueTable& cliquetable = mipsolver.mipdata_->cliquetable;
@@ -2431,8 +2596,6 @@ TEST_CASE("test-impl-aware-clique-extraction-complemented",
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // cliques are only added once cliques have been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // manually populate VUB, VLB and implications (normally done by probing)
   HighsImplications& implications = mipsolver.mipdata_->implications;
@@ -2513,8 +2676,6 @@ TEST_CASE("test-impl-aware-conflict-clique-complemented",
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // cliques are only added once cliques have been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // VLBs: y >= 3*x0, y >= -3*x1 + 3
   HighsImplications& implications = mipsolver.mipdata_->implications;
@@ -2681,9 +2842,6 @@ TEST_CASE("test-impl-aware-paper-example-3-5-complemented",
       std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
   mipsolver.mipdata_->init();
   mipsolver.mipdata_->setupDomainPropagation();
-  // fixings are only propagated through the clique table once cliques have
-  // been extracted (by probing)
-  mipsolver.mipdata_->cliquesExtracted = true;
 
   // cliques from (24a), (24b), (24e)
   HighsCliqueTable& cliquetable = mipsolver.mipdata_->cliquetable;
@@ -3205,9 +3363,20 @@ TEST_CASE("test-impl-aware-paper-example-6-complemented",
   HighsModelStatus status = presolve.run(postsolve_stack);
   REQUIRE(status == HighsModelStatus::kNotset);
 
+  // index of x6' in the presolved model. presolve may remove other columns,
+  // e.g. x5 is fixed via the cliques from the contradicting implications
+  HighsInt x6 = -1;
+  for (HighsInt j = 0; j < mipsolver.model_->num_col_; j++) {
+    if (postsolve_stack.getOrigColIndex(j) == 5) {
+      x6 = j;
+      break;
+    }
+  }
+  REQUIRE(x6 != -1);
+
   // x6' upper bound tightened from 4 to 1 (original: x6 lower bound 0 -> 3)
-  REQUIRE(mipsolver.model_->col_upper_[5] <= 1.0 + 1e-6);
-  REQUIRE(mipsolver.model_->col_upper_[5] >= 1.0 - 1e-6);
+  REQUIRE(mipsolver.model_->col_upper_[x6] <= 1.0 + 1e-6);
+  REQUIRE(mipsolver.model_->col_upper_[x6] >= 1.0 - 1e-6);
 
   HighsTaskExecutor::shutdown(true);
 }

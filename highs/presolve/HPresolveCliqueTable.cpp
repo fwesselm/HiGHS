@@ -45,7 +45,7 @@ void HPresolveCliqueTable::checkCompactClique(const HighsInt cliqueId,
 
 bool HPresolveCliqueTable::fixCol(HighsInt col, bool val,
                                   std::vector<CliqueVar>& impliedFixings) {
-  if (!isActive()) return true;
+  if (!isAvailable()) return true;
   const ColState state = colStates[col];
   if (!state.isActive()) {
     if (state.isEliminated()) return true;
@@ -137,7 +137,7 @@ bool HPresolveCliqueTable::fixCol(HighsInt col, bool val,
 }
 
 void HPresolveCliqueTable::eliminateCol(const HighsInt col) {
-  if (!isActive()) return;
+  if (!isAvailable()) return;
   if (colStates[col].isEliminated()) return;
   colStates[col] = ColState(ColState::kEliminated);
   if (table->colDeleted[col]) return;
@@ -184,25 +184,82 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
                                      CliqueVar* cliquevars,
                                      const HighsInt numcliquevars,
                                      std::vector<CliqueVar>& impliedFixings) {
-  // adding a clique may fix columns in the global domain, e.g. if the new
-  // clique and an existing one force a binary to a value
+  // the fixings implied by the clique are derived from the column states and
+  // returned to presolve, as in fixCol, without using the domain, which is not
+  // set up for propagation in the main presolve loop
   impliedFixings.clear();
-  HighsDomain& domain = mipsolver.mipdata_->getDomain();
-  const auto& domchgstack = domain.getDomainChangeStack();
-  HighsInt start = domchgstack.size();
-  table->addClique(mipsolver, cliquevars, numcliquevars);
-  if (domain.infeasible()) return false;
-  HighsInt end = domchgstack.size();
+  mipsolver.mipdata_->debugSolution.checkClique(cliquevars, numcliquevars);
 
-  for (HighsInt k = start; k != end; ++k) {
-    HighsInt col = domchgstack[k].column;
-    if (!domain.isFixed(col)) continue;
-    if (domain.col_lower_[col] != 1.0 && domain.col_lower_[col] != 0.0)
-      continue;
+  // lambda for fixing the column of a literal to the complementary value, i.e.
+  // the literal to 0; returns false if the literal is already fixed to 1
+  auto fixToComplementaryVal = [&](CliqueVar v) {
+    const ColState state = colStates[v.col];
+    if (state.isEliminated() || state.isFixedTo(1 - v.val)) return true;
+    if (state.isFixed()) return false;
+    impliedFixings.emplace_back(static_cast<HighsInt>(v.col), 1 - v.val);
+    return fixCol(v.col, 1 - v.val, impliedFixings);
+  };
 
-    HighsInt fixval = static_cast<HighsInt>(domain.col_lower_[col]);
-    impliedFixings.emplace_back(col, fixval);
+  // as in HighsCliqueTable::addClique, larger cliques are not added, and
+  // neither are cliques without a new edge
+  const HighsInt maxNumCliqueVars = 100;
+  HighsInt numVars = numcliquevars;
+  bool hasNewEdge = false;
+  bool newFixing = true;
+  while (newFixing) {
+    newFixing = false;
+    hasNewEdge = false;
+
+    // remove false literals; a true literal makes all others false
+    HighsInt numActive = 0;
+    bool hasTrueLiteral = false;
+    for (HighsInt i = 0; i != numVars; ++i) {
+      CliqueVar v = cliquevars[i];
+      table->resolveSubstitution(v);
+      const ColState state = colStates[v.col];
+      if (state.isFixedTo(v.val)) hasTrueLiteral = true;
+      if (!state.isActive()) continue;
+      cliquevars[numActive++] = v;
+    }
+    numVars = numActive;
+    if (hasTrueLiteral) {
+      for (HighsInt i = 0; i != numVars; ++i)
+        if (!fixToComplementaryVal(cliquevars[i])) return false;
+      return true;
+    }
+    if (numVars < 2 || numVars > maxNumCliqueVars) return true;
+
+    // a new edge v1 + v2 <= 1 together with an existing edge v1 + (1 - v2) <= 1
+    // makes v1 false
+    for (HighsInt i = 0; i < numVars - 1 && !newFixing; ++i) {
+      for (HighsInt j = i + 1; j < numVars; ++j) {
+        CliqueVar v1 = cliquevars[i];
+        CliqueVar v2 = cliquevars[j];
+        if (table->haveCommonClique(v1, v2)) continue;
+        hasNewEdge = true;
+        CliqueVar falseLiteral;
+        if (table->haveCommonClique(v2.complement(), v1))
+          falseLiteral = v1;
+        else if (table->haveCommonClique(v1.complement(), v2))
+          falseLiteral = v2;
+        else
+          continue;
+        if (!fixToComplementaryVal(falseLiteral)) return false;
+        newFixing = true;
+        break;
+      }
+    }
   }
+  if (!hasNewEdge) return true;
+
+  // add the clique. literals that occur twice or together with their
+  // complement (due to substitutions) are reported as false on the stack of
+  // infeasible vertices
+  const size_t numInfeasVertices = table->infeasvertexstack.size();
+  table->doAddClique(cliquevars, numVars, false, kHighsIInf);
+  for (size_t k = numInfeasVertices; k < table->infeasvertexstack.size(); ++k)
+    if (!fixToComplementaryVal(table->infeasvertexstack[k])) return false;
+  table->infeasvertexstack.resize(numInfeasVertices);
   return true;
 }
 
@@ -222,7 +279,7 @@ bool HPresolveCliqueTable::haveCommonClique(CliqueVar v1, CliqueVar v2) const {
 bool HPresolveCliqueTable::substituteCol(
     const HighsInt substCol, const CliqueVar replacement,
     std::vector<CliqueVar>& impliedFixings) {
-  if (!isActive()) return true;
+  if (!isAvailable()) return true;
   if (substCol == static_cast<HighsInt>(replacement.col)) {
     // Substituting itself is either redundant or infeasible
     return replacement.val == 1;

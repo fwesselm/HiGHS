@@ -1105,7 +1105,7 @@ void HPresolve::shrinkProblem(HighsPostsolveStack& postsolve_stack) {
   // the clique table has to be up to date: a column in a clique is a binary
   // column of the problem, otherwise a reduction that deleted the column or
   // changed its meaning has not updated the clique table
-  if (presolveCliqueTable.isActive()) {
+  if (presolveCliqueTable.isAvailable()) {
     for (HighsInt col = 0; col != oldNumCol; ++col)
       assert(!presolveCliqueTable.isColInClique(col) ||
              (!colDeleted[col] &&
@@ -5080,7 +5080,7 @@ HPresolve::Result HPresolve::removeDoubletonEquations(
 
 HPresolve::Result HPresolve::updateCliqueTableFixedCol(const HighsInt col,
                                                        const double val) {
-  if (!presolveCliqueTable.isActive() ||
+  if (!presolveCliqueTable.isAvailable() ||
       model->integrality_[col] == HighsVarType::kContinuous ||
       (val != 0.0 && val != 1.0))
     return Result::kOk;
@@ -5103,7 +5103,7 @@ HPresolve::Result HPresolve::updateCliqueTableFixedCol(const HighsInt col,
 HPresolve::Result HPresolve::updateCliqueTableSubstituteCol(
     const HighsInt substCol, const HighsInt stayCol, const double offset,
     const double scale) {
-  if (!presolveCliqueTable.isActive()) return Result::kOk;
+  if (!presolveCliqueTable.isAvailable()) return Result::kOk;
 
   bool isBinary =
       model->integrality_[substCol] != HighsVarType::kContinuous &&
@@ -5139,8 +5139,7 @@ HPresolve::StatusResult HPresolve::updateCliqueTableAddClique(
   // returns true if the clique was added. the caller applies the implied
   // fixings (the caller may need to process a column before it is fixed)
   impliedFixings.clear();
-  if (mipsolver == nullptr || !mipsolver->mipdata_->cliquesExtracted)
-    return StatusResult(false);
+  if (!presolveCliqueTable.isAvailable()) return StatusResult(false);
 
   if (!presolveCliqueTable.addClique(*mipsolver, cliquevars, numcliquevars,
                                      impliedFixings))

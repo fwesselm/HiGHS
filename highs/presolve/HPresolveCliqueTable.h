@@ -47,10 +47,11 @@ class HPresolveCliqueTable {
 
   void rebuild(HighsCliqueTable& table);
 
-  // the clique table has to be kept up to date as soon as it contains
-  // cliques, e.g. in a sub-MIP that starts with the clique table of its parent
-  // before its cliques are extracted (see issue #3707)
-  bool isActive() const { return table != nullptr && table->numCliques() != 0; }
+  // the clique table is kept up to date whenever it is available (MIP
+  // presolve), also while it is empty, since cliques can be added at any time
+  // (e.g. by the impl-aware propagation) and a sub-MIP starts with the clique
+  // table of its parent before its cliques are extracted (see issue #3707)
+  bool isAvailable() const { return table != nullptr; }
 
   bool fixCol(HighsInt col, bool val,
               std::vector<HighsCliqueTable::CliqueVar>& impliedFixings);
