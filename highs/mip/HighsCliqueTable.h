@@ -98,6 +98,43 @@ class HighsCliqueTable {
   std::vector<HighsInt> deletedrows;
   std::vector<std::pair<HighsInt, CliqueVar>> cliqueextensions;
   std::vector<HighsBool> iscandidate;
+  // position of each clique variable (by index()) in the vector that is being
+  // partitioned into cliques, -1 for variables that are not being
+  // partitioned; scratch storage of the partition functions, not thread-safe
+  std::vector<HighsInt> clqVarPos;
+  // view of the clique variables that are being partitioned, together with
+  // their positions (pos[entries[i].index()] == i); sets the positions on
+  // construction and resets them on destruction
+  struct IndexedCliqueVars {
+    std::vector<CliqueVar>& entries;
+    std::vector<HighsInt>& pos;
+
+    IndexedCliqueVars(std::vector<CliqueVar>& entries,
+                      std::vector<HighsInt>& pos)
+        : entries(entries), pos(pos) {
+      setPositions(0, static_cast<HighsInt>(entries.size()));
+    }
+    ~IndexedCliqueVars() {
+      for (CliqueVar v : entries) pos[v.index()] = -1;
+    }
+    // sort a range of entries and update their positions
+    template <typename Comparator>
+    void sort(HighsInt start, HighsInt end, const Comparator& order) {
+      pdqsort_branchless(entries.begin() + start, entries.begin() + end, order);
+      setPositions(start, end);
+    }
+    // swap two entries and update their positions
+    void swap(HighsInt i, HighsInt j) {
+      std::swap(entries[i], entries[j]);
+      pos[entries[i].index()] = i;
+      pos[entries[j].index()] = j;
+    }
+
+   private:
+    void setPositions(HighsInt start, HighsInt end) {
+      for (HighsInt i = start; i < end; ++i) pos[entries[i].index()] = i;
+    }
+  };
   std::vector<HighsBool> colDeleted;
   std::vector<uint32_t> cliquehits;
   std::vector<HighsInt> cliquehitinds;
@@ -181,29 +218,36 @@ class HighsCliqueTable {
                           int64_t& numNeighbourhoodqueries, CliqueVar v,
                           CliqueVar* q, HighsInt N) const;
 
+  bool findNeighbourhoodByCliques(std::vector<HighsInt>& neighbourhoodInds,
+                                  int64_t& numNeighbourhoodqueries, CliqueVar v,
+                                  const IndexedCliqueVars& vars, HighsInt start,
+                                  HighsInt end) const;
+
+  HighsInt partitionNeighbourhood(std::vector<HighsInt>& neighbourhoodInds,
+                                  int64_t& numNeighbourhoodqueries, CliqueVar v,
+                                  IndexedCliqueVars& vars, HighsInt start,
+                                  HighsInt end) const;
+
   void recordSubstitution(Substitution substitution);
 
   void replaceLiteral(CliqueVar substitutedVar, CliqueVar replacementVar);
 
-  // extends the clique seeded at clqVars[seedPos] by literals in
-  // clqVars[seedPos + 1, extensionEnd) adjacent to all of its members; if
+  // extends the clique seeded at vars.entries[seedPos] by literals in
+  // vars.entries[seedPos + 1, extensionEnd) adjacent to all of its members; if
   // Sort is true, the next member is the first remaining literal in the given
   // order. returns the end of the clique
   template <bool Sort, typename Comparator>
   HighsInt extendClique(std::vector<HighsInt>& neighbourhoodInds,
-                        std::vector<CliqueVar>& clqVars, HighsInt seedPos,
+                        IndexedCliqueVars& vars, HighsInt seedPos,
                         HighsInt extensionEnd,
                         const Comparator& candidateOrder) {
     for (HighsInt i = seedPos; i < extensionEnd; ++i) {
-      if (Sort)
-        pdqsort_branchless(clqVars.begin() + i, clqVars.begin() + extensionEnd,
-                           candidateOrder);
-      CliqueVar v = clqVars[i];
+      if (Sort) vars.sort(i, extensionEnd, candidateOrder);
+      CliqueVar v = vars.entries[i];
       HighsInt extensionStart = i + 1;
       extensionEnd =
           partitionNeighbourhood(neighbourhoodInds, numNeighbourhoodQueries, v,
-                                 clqVars.data() + extensionStart,
-                                 extensionEnd - extensionStart) +
+                                 vars, extensionStart, extensionEnd) +
           extensionStart;
     }
     return extensionEnd;
@@ -225,13 +269,14 @@ class HighsCliqueTable {
     partitionStart.reserve(clqVars.size());
     int64_t numQueriesStart = numNeighbourhoodQueries;
 
+    IndexedCliqueVars vars(clqVars, clqVarPos);
     HighsInt pos = 0;
     while (pos < numClqVars) {
       partitionStart.push_back(pos);
       if (numNeighbourhoodQueries - numQueriesStart >= maxNumQueries)
         pos++;
       else
-        pos = extendClique<Sort>(neighbourhoodInds, clqVars, pos, numClqVars,
+        pos = extendClique<Sort>(neighbourhoodInds, vars, pos, numClqVars,
                                  candidateOrder);
     }
     partitionStart.push_back(numClqVars);
@@ -256,6 +301,7 @@ class HighsCliqueTable {
     invertedHashListSizeTwo.resize(2 * ncols);
     numcliquesvar.resize(2 * ncols, 0);
     iscandidate.resize(2 * ncols);
+    clqVarPos.resize(2 * ncols, -1);
     colsubstituted.resize(ncols);
     colDeleted.resize(ncols, false);
   }
@@ -302,10 +348,16 @@ class HighsCliqueTable {
 
   const std::vector<HighsInt>& getDeletedRows() const { return deletedrows; }
 
-  std::vector<Substitution>& getSubstitutions() { return substitutions; }
-
   const std::vector<Substitution>& getSubstitutions() const {
     return substitutions;
+  }
+
+  // remove the substitutions (e.g. after they have been applied to the model)
+  // together with the columns' references to them
+  void clearSubstitutions() {
+    for (const Substitution& subst : substitutions)
+      colsubstituted[subst.substcol] = 0;
+    substitutions.clear();
   }
 
   const Substitution* getSubstitution(HighsInt col) const {

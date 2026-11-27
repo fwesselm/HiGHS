@@ -53,6 +53,12 @@ if((GIT) AND(EXISTS ${PROJECT_SOURCE_DIR}/.git))
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     OUTPUT_VARIABLE GITHASH OUTPUT_STRIP_TRAILING_WHITESPACE)
   # string(REGEX REPLACE "^.*-g" "" GITHASH ${GITHASH})
+  if(DEFINED HIGHS_BUILD_GITHASH)
+    message(STATUS "Ignoring HIGHS_BUILD_GITHASH=${HIGHS_BUILD_GITHASH}: using git describe from ${PROJECT_SOURCE_DIR}/.git")
+  endif()
+elseif(NOT "${HIGHS_BUILD_GITHASH}" STREQUAL "")
+  # Source archives have no .git, so packagers can pass the revision in
+  set(GITHASH "${HIGHS_BUILD_GITHASH}")
 else()
   set(GITHASH "n/a")
 endif()
@@ -75,6 +81,38 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
   else()
     add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fp-model=precise>")
   endif()
+endif()
+
+# The error terms in HighsCDouble require that double arithmetic is exactly
+# IEEE double arithmetic. The third-party code in extern (e.g. OpenBLAS)
+# removes these options again.
+set(HIGHS_FLOATING_POINT_OPTIONS "")
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # GCC and Clang contract multiplications and additions into fused
+  # multiply-adds when the target supports them (e.g. gcc 15 enables FMA by
+  # default on some x86-64 platforms). GCC ignores
+  # "#pragma STDC FP_CONTRACT OFF", so the flag is required. clang-cl ignores
+  # a bare -ffp-contract=off and contracts even under /fp:precise.
+  if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(HIGHS_FP_CONTRACT_OFF "/clang:-ffp-contract=off")
+  else()
+    set(HIGHS_FP_CONTRACT_OFF "-ffp-contract=off")
+  endif()
+  list(APPEND HIGHS_FLOATING_POINT_OPTIONS
+       "$<$<COMPILE_LANGUAGE:C,CXX>:${HIGHS_FP_CONTRACT_OFF}>")
+
+  # on 32-bit x86, GCC and Clang use the x87 unit with 80-bit intermediate
+  # results by default. SSE2 gives double arithmetic as on x86-64 (and as
+  # MSVC uses by default for 32-bit x86).
+  if (CMAKE_SIZEOF_VOID_P EQUAL 4 AND
+      CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[3-6]86|x86_64|AMD64|amd64)$" AND
+      NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    list(APPEND HIGHS_FLOATING_POINT_OPTIONS
+         "$<$<COMPILE_LANGUAGE:C,CXX>:-msse2>"
+         "$<$<COMPILE_LANGUAGE:C,CXX>:-mfpmath=sse>")
+  endif()
+
+  add_compile_options(${HIGHS_FLOATING_POINT_OPTIONS})
 endif()
 
 # MSVC
@@ -213,9 +251,6 @@ if (NO_AVX512)
   message(STATUS "Build OpenBLAS without AVX512: ON")
 endif()
 
-if (HIPO AND CSHARP)
-  message(ERROR "HIPO is only available in C++. Not yet supported in C#.")
-endif()
 if (HIPO AND FORTRAN)
   message(ERROR "HIPO is only available in C++. Not yet supported in FORTRAN")
 endif()
@@ -308,6 +343,15 @@ endif()
 # loader can give one package the other's copy. GPU wheels still need libhighs.
 if (HIPO_PYTHON AND NOT DEFINED BUILD_SHARED_LIBS AND NOT (CUPDLP_GPU OR HIPDLP_GPU))
   set(BUILD_SHARED_LIBS OFF)
+endif()
+
+# With HiGHS linked statically, export only the module's entry point. Otherwise
+# another libhighs in the process (OR-Tools ships one) can take over highspy's
+# weak or interposable HiGHS symbols, e.g. HighsTaskExecutor::run_worker (#3797)
+if (HIPO_PYTHON AND DEFINED BUILD_SHARED_LIBS AND NOT BUILD_SHARED_LIBS)
+  set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+  set(CMAKE_C_VISIBILITY_PRESET hidden)
+  set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 endif()
 
 if(BUILD_STATIC_EXE)
@@ -625,6 +669,10 @@ if(MSVC)
   # add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/wd4018 /wd4061 /wd4100 /wd4101 /wd4127 /wd4189 /wd4244 /wd4245 /wd4267 /wd4324 /wd4365 /wd4389 /wd4456 /wd4457 /wd4458 /wd4459 /wd4514 /wd4701 /wd4820>")
   # add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/MP>")
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-D_CRT_SECURE_NO_WARNINGS>")
+  # MSVC 17.10+ makes std::mutex constexpr, which crashes with an access
+  # violation if an older msvcp140.dll is loaded in the process, as is common
+  # for Python extensions (#2607).
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR>")
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/MP>")
 
   # Try to split large pdb files into objects.
@@ -674,6 +722,24 @@ endif()
 # if zlib is found, then we can enable reading zlib-compressed input
 if(ZLIB AND NOT TARGET ZLIB::ZLIB)
   find_package(ZLIB 1.2.3)
+endif()
+
+# Private dependencies of a static highs for highs.pc. Shared builds list none
+# because a missing Requires.private module makes every pkg-config query fail.
+# For the same reason macOS uses -lz: its SDK has zlib but may have no zlib.pc
+set(HIGHS_PC_LIBS_PRIVATE "")
+set(HIGHS_PC_REQUIRES_PRIVATE "")
+if(NOT BUILD_SHARED_LIBS)
+  if(FAST_BUILD AND NOT BUILD_SHARED_EXTRAS_LIB)
+    set(HIGHS_PC_LIBS_PRIVATE "-lhighs_extras")
+  endif()
+  if(ZLIB AND ZLIB_FOUND)
+    if(APPLE)
+      string(APPEND HIGHS_PC_LIBS_PRIVATE " -lz")
+    else()
+      set(HIGHS_PC_REQUIRES_PRIVATE "zlib")
+    endif()
+  endif()
 endif()
 
 if (NOT CMAKE_INSTALL_DOCDIR STREQUAL "" AND BUILD_CXX)
@@ -1030,6 +1096,14 @@ if (HIPO_PYTHON)
   add_subdirectory(highspy)
 else()
   add_subdirectory(extern)
+  if(FAST_BUILD AND BUILD_CXX)
+    # After extern, which adds the private dependencies of a static highs_extras
+    configure_file(${PROJECT_SOURCE_DIR}/highs.pc.in
+      "${HIGHS_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/highs.pc" @ONLY)
+
+    install(FILES "${HIGHS_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/highs.pc"
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+  endif()
 endif()
 
 # Prevent nested directory structure in the archive

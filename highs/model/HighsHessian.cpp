@@ -418,8 +418,14 @@ HighsStatus HighsHessian::trimDimensions(const HighsLogOptions& log_options) {
                               hessian_p_end, this->index_, this->value_);
 }
 
-HighsStatus HighsHessian::assess(const HighsOptions& options) {
-  return assessHessian(*this, options);
+HighsStatus HighsHessian::assess(const HighsOptions& options,
+                                 const std::string* col_names) {
+  return assessHessian(*this, options, col_names);
+}
+
+void HighsHessian::negate() {
+  if (this->isOracle()) this->oracle_.multiplier_ *= -1;
+  for (HighsInt iEl = 0; iEl < this->numNz(); iEl++) this->value_[iEl] *= -1;
 }
 
 HighsStatus HighsHessian::checkOracle(const HighsLogOptions& log_options,
@@ -809,11 +815,11 @@ void HessianOracle::product(const HighsInt x_num_entries,
     assert(x_num_entries > 0);
     this->call_(kHessianOracleCallTypeProduct, &x_num_entries, x_index, x_value,
                 nullptr, nullptr, hessian_x_value, this->data_);
+    this->scaleAndShift(&x_num_entries, x_index, x_value, hessian_x_value);
   } else {
     // Passed x_index as null pointer, so assume full x
     this->product(x_value, hessian_x_value);
   }
-  this->scaleAndShift(&x_num_entries, x_index, x_value, hessian_x_value);
 }
 
 void HessianOracle::scaleAndShift(const HighsInt* x_num_entries,
