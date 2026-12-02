@@ -53,11 +53,22 @@ class HPresolveCliqueTable {
   // table of its parent before its cliques are extracted (see issue #3707)
   bool isAvailable() const { return table != nullptr; }
 
+  // appends a column, e.g. one added by presolve, which is in no clique
+  void addCol() {
+    if (!isAvailable()) return;
+    colStates.emplace_back();
+    table->resize(colStates.size());
+  }
+
   bool fixCol(HighsInt col, bool val,
               std::vector<HighsCliqueTable::CliqueVar>& impliedFixings);
 
   void eliminateCol(HighsInt col);
 
+  // adds the clique if it has a new edge. the implied fixings are returned in
+  // impliedFixings (also if the clique was not added) and are already recorded
+  // in the column states, so presolve must apply them. returns false if
+  // infeasible
   bool addClique(const HighsMipSolver& mipsolver,
                  HighsCliqueTable::CliqueVar* cliquevars,
                  HighsInt numcliquevars,

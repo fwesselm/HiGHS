@@ -210,19 +210,24 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
     newFixing = false;
     hasNewEdge = false;
 
-    // remove false literals; a true literal makes all others false
+    // remove false literals; a true literal makes all others false, and two
+    // true literals (or a true literal that occurs twice) are infeasible
     HighsInt numActive = 0;
-    bool hasTrueLiteral = false;
+    HighsInt numTrueLiterals = 0;
     for (HighsInt i = 0; i != numVars; ++i) {
       CliqueVar v = cliquevars[i];
       table->resolveSubstitution(v);
       const ColState state = colStates[v.col];
-      if (state.isFixedTo(v.val)) hasTrueLiteral = true;
-      if (!state.isActive()) continue;
+      if (state.isFixedTo(v.val)) numTrueLiterals++;
+      // a column that the clique table has deleted (fixed or eliminated) is in
+      // no clique, so it must not be added; dropping its literal keeps the
+      // clique valid
+      if (!state.isActive() || table->colDeleted[v.col]) continue;
       cliquevars[numActive++] = v;
     }
     numVars = numActive;
-    if (hasTrueLiteral) {
+    if (numTrueLiterals > 1) return false;
+    if (numTrueLiterals == 1) {
       for (HighsInt i = 0; i != numVars; ++i)
         if (!fixToComplementaryVal(cliquevars[i])) return false;
       return true;
@@ -254,13 +259,15 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
 
   // add the clique. literals that occur twice or together with their
   // complement (due to substitutions) are reported as false on the stack of
-  // infeasible vertices
+  // infeasible vertices, which is restored afterwards (also if infeasible)
   const size_t numInfeasVertices = table->infeasvertexstack.size();
   table->doAddClique(cliquevars, numVars, false, kHighsIInf);
-  for (size_t k = numInfeasVertices; k < table->infeasvertexstack.size(); ++k)
-    if (!fixToComplementaryVal(table->infeasvertexstack[k])) return false;
+  bool feasible = true;
+  for (size_t k = numInfeasVertices;
+       feasible && k < table->infeasvertexstack.size(); ++k)
+    feasible = fixToComplementaryVal(table->infeasvertexstack[k]);
   table->infeasvertexstack.resize(numInfeasVertices);
-  return true;
+  return feasible;
 }
 
 bool HPresolveCliqueTable::haveCommonClique(CliqueVar v1, CliqueVar v2) const {

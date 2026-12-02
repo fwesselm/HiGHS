@@ -159,6 +159,13 @@ class HPresolve {
     kException
   };
 
+  // records a stop in isStopped and returns kOk for it, so that a loop can
+  // finish before passing on the stop; other results are returned unchanged
+  static Result recordStop(Result result, bool& isStopped) {
+    isStopped = isStopped || result == Result::kStopped;
+    return result == Result::kStopped ? Result::kOk : result;
+  }
+
   struct StatusResult {
    private:
     bool my_flag;

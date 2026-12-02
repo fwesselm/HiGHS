@@ -714,6 +714,113 @@ TEST_CASE("test-fourier-motzkin", "[highs_test_presolve_rules]") {
   h.resetThreadScheduler(true);
 }
 
+TEST_CASE("test-fourier-motzkin-obj-mip", "[highs_test_presolve_rules]") {
+  // the objective reformulation of Fourier-Motzkin elimination appends a
+  // column; in MIP presolve, the presolve clique table has to be extended
+  // as well. the LP is the one with costs of test-fourier-motzkin, with x0
+  // integer
+  HighsLp lp;
+  lp.num_col_ = 4;
+  lp.num_row_ = 3;
+  lp.col_cost_ = {1, 2, 3, 4};
+  lp.col_lower_.assign(lp.num_col_, 0);
+  lp.col_upper_.assign(lp.num_col_, kHighsInf);
+  lp.col_upper_[0] = 5.0;
+  lp.integrality_ = {HighsVarType::kInteger, HighsVarType::kContinuous,
+                     HighsVarType::kContinuous, HighsVarType::kContinuous};
+  lp.row_lower_.assign(lp.num_row_, -kHighsInf);
+  lp.row_upper_ = {-30, 75, 50};
+  lp.a_matrix_.format_ = MatrixFormat::kRowwise;
+  lp.a_matrix_.start_ = {0, 3, 6, 9};
+  lp.a_matrix_.index_ = {0, 1, 3, 1, 2, 3, 1, 2, 3};
+  lp.a_matrix_.value_ = {-1, 1, -1, 2, 1, 2, 3, -1, 3};
+
+  Highs h;
+  h.setOptionValue("output_flag", dev_run);
+  REQUIRE(h.passModel(lp) == HighsStatus::kOk);
+  h.setOptionValue("presolve", kHighsOffString);
+  REQUIRE(h.run() == HighsStatus::kOk);
+  REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
+  const double objective = h.getInfo().objective_function_value;
+
+  h.setOptionValue("presolve", kHighsOnString);
+  h.setOptionValue("presolve_rule_test", kPresolveRuleFourierMotzkin);
+  h.setOptionValue("presolve_fm_obj_reformulation", true);
+  REQUIRE(h.passModel(lp) == HighsStatus::kOk);
+  REQUIRE(h.run() == HighsStatus::kOk);
+  REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
+  REQUIRE(std::fabs(h.getInfo().objective_function_value - objective) <=
+          1e-6 * std::max(1.0, std::fabs(objective)));
+
+  h.resetThreadScheduler(true);
+}
+
+TEST_CASE("test-presolve-clique-table-true-literals",
+          "[highs_test_presolve_rules]") {
+  // a clique with a true literal makes its other literals false, and a clique
+  // with two true literals is infeasible
+  HighsLp lp;
+  lp.num_col_ = 3;
+  lp.num_row_ = 1;
+  lp.col_cost_ = {0, 0, 0};
+  lp.col_lower_ = {0, 0, 0};
+  lp.col_upper_ = {1, 1, 1};
+  lp.integrality_.assign(lp.num_col_, HighsVarType::kInteger);
+  lp.row_lower_ = {-kHighsInf};
+  lp.row_upper_ = {3};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 3;
+  lp.a_matrix_.num_row_ = 1;
+  lp.a_matrix_.start_ = {0, 1, 2, 3};
+  lp.a_matrix_.index_ = {0, 0, 0};
+  lp.a_matrix_.value_ = {1, 1, 1};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  mipsolver.mipdata_->setupDomainPropagation();
+
+  HPresolveCliqueTable presolveCliqueTable;
+  presolveCliqueTable.rebuild(mipsolver.mipdata_->cliquetable);
+  std::vector<HighsCliqueTable::CliqueVar> impliedFixings;
+
+  // x0 = 1
+  REQUIRE(presolveCliqueTable.fixCol(0, true, impliedFixings));
+  REQUIRE(impliedFixings.empty());
+
+  // x0 + x1 + (1 - x2) <= 1 with x0 = 1: x1 = 0 and x2 = 1, nothing is added
+  HighsCliqueTable::CliqueVar clq1[] = {{0, 1}, {1, 1}, {2, 0}};
+  REQUIRE(presolveCliqueTable.addClique(mipsolver, clq1, 3, impliedFixings));
+  REQUIRE(impliedFixings.size() == 2);
+  REQUIRE(impliedFixings[0] == HighsCliqueTable::CliqueVar(1, 0));
+  REQUIRE(impliedFixings[1] == HighsCliqueTable::CliqueVar(2, 1));
+
+  // x0 + (1 - x1) <= 1 with x0 = 1 and x1 = 0: two true literals
+  HighsCliqueTable::CliqueVar clq2[] = {{0, 1}, {1, 0}};
+  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq2, 2, impliedFixings));
+
+  // x0 + x0 <= 1 with x0 = 1: a true literal that occurs twice
+  HighsCliqueTable::CliqueVar clq3[] = {{0, 1}, {0, 1}};
+  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq3, 2, impliedFixings));
+
+  highs.resetThreadScheduler(true);
+}
+
 TEST_CASE("test-parallel-cols-merge-lp", "[highs_test_presolve_rules]") {
   // Example 8 (LP) from Gamrath et al. 2015: parallel column merge.
   //

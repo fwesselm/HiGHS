@@ -5089,15 +5089,21 @@ HPresolve::Result HPresolve::updateCliqueTableFixedCol(const HighsInt col,
   if (!presolveCliqueTable.fixCol(col, static_cast<bool>(val), impliedFixings))
     return Result::kPrimalInfeasible;
 
+  // the clique table has already recorded all implied fixings, so they are all
+  // applied before a stop is passed on; otherwise the clique table would rely
+  // on fixings the problem does not have (e.g. an equality clique shortened
+  // by a fixing would be too strong)
+  bool isStopped = false;
   for (const HighsCliqueTable::CliqueVar& fixing : impliedFixings) {
     if (colDeleted[fixing.col]) continue;
     if (fixing.val < model->col_lower_[fixing.col] - primal_feastol ||
         fixing.val > model->col_upper_[fixing.col] + primal_feastol)
       return Result::kPrimalInfeasible;
 
-    HPRESOLVE_CHECKED_CALL(changeColBounds(fixing.col, fixing.val, fixing.val));
+    HPRESOLVE_CHECKED_CALL(recordStop(
+        changeColBounds(fixing.col, fixing.val, fixing.val), isStopped));
   }
-  return Result::kOk;
+  return isStopped ? Result::kStopped : Result::kOk;
 }
 
 HPresolve::Result HPresolve::updateCliqueTableSubstituteCol(
@@ -5120,6 +5126,10 @@ HPresolve::Result HPresolve::updateCliqueTableSubstituteCol(
   if (!presolveCliqueTable.substituteCol(substCol, replacement, impliedFixings))
     return Result::kPrimalInfeasible;
 
+  // the clique table has already recorded the substitution and all implied
+  // fixings, so the fixings are all applied before a stop is passed on;
+  // otherwise the clique table would rely on fixings the problem does not have
+  bool isStopped = false;
   for (HighsCliqueTable::CliqueVar& v : impliedFixings) {
     HighsInt col = static_cast<HighsInt>(v.col);
     double val = static_cast<double>(v.val);
@@ -5128,9 +5138,10 @@ HPresolve::Result HPresolve::updateCliqueTableSubstituteCol(
         val > model->col_upper_[col] + primal_feastol)
       return Result::kPrimalInfeasible;
 
-    HPRESOLVE_CHECKED_CALL(changeColBounds(col, val, val));
+    HPRESOLVE_CHECKED_CALL(
+        recordStop(changeColBounds(col, val, val), isStopped));
   }
-  return Result::kOk;
+  return isStopped ? Result::kStopped : Result::kOk;
 }
 
 HPresolve::StatusResult HPresolve::updateCliqueTableAddClique(

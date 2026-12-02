@@ -448,6 +448,7 @@ HPresolve::Result HPresolve::fourierMotzkin(
     implRowDualSourceByCol.push_back({});
     changedColFlag.push_back(1);
     numProbes.push_back(0);
+    presolveCliqueTable.addCol();
 
     // update implied bound structures (pointers may be invalidated by
     // reallocation of column vectors above)

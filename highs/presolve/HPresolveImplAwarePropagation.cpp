@@ -347,10 +347,16 @@ HPresolve::Result HPresolve::implAwareConstrPropagation(
     // remember affected columns
     trackColChange(v1.col);
     trackColChange(v2.col);
-    // apply fixings derived by the clique table
-    for (const HighsCliqueTable::CliqueVar& fixing : impliedFixings)
-      HPRESOLVE_CHECKED_CALL(fixCol(fixing.col, fixing.val == 1));
-    return Result::kOk;
+    // apply fixings derived by the clique table; skip columns deleted by an
+    // earlier fixing. since the clique table relies on all of them, they are
+    // all applied before a stop (reduction limit) is passed on
+    bool isStopped = false;
+    for (const HighsCliqueTable::CliqueVar& fixing : impliedFixings) {
+      if (colDeleted[fixing.col]) continue;
+      HPRESOLVE_CHECKED_CALL(
+          recordStop(fixCol(fixing.col, fixing.val == 1), isStopped));
+    }
+    return isStopped ? Result::kStopped : Result::kOk;
   };
 
   auto addNonZero = [&](HighsInt col, double val) {
