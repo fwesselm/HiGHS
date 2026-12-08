@@ -342,14 +342,16 @@ HPresolve::Result HPresolve::implAwareConstrPropagation(
     StatusResult added = updateCliqueTableAddClique(
         clique.data(), static_cast<HighsInt>(clique.size()), impliedFixings);
     HPRESOLVE_CHECKED_CALL(static_cast<Result>(added));
-    if (!added) return Result::kOk;
-    numCliquesAdded++;
-    // remember affected columns
-    trackColChange(v1.col);
-    trackColChange(v2.col);
-    // apply fixings derived by the clique table; skip columns deleted by an
-    // earlier fixing. since the clique table relies on all of them, they are
-    // all applied before a stop (reduction limit) is passed on
+    if (added) {
+      numCliquesAdded++;
+      // remember affected columns
+      trackColChange(v1.col);
+      trackColChange(v2.col);
+    }
+    // apply fixings derived by the clique table, also if the clique was not
+    // added; skip columns deleted by an earlier fixing. since the clique table
+    // relies on all of them, they are all applied before a stop (reduction
+    // limit) is passed on
     bool isStopped = false;
     for (const HighsCliqueTable::CliqueVar& fixing : impliedFixings) {
       if (colDeleted[fixing.col]) continue;

@@ -5178,13 +5178,15 @@ HPresolve::Result HPresolve::updateCliqueTableSubstituteCol(
 HPresolve::StatusResult HPresolve::updateCliqueTableAddClique(
     HighsCliqueTable::CliqueVar* cliquevars, const HighsInt numcliquevars,
     std::vector<HighsCliqueTable::CliqueVar>& impliedFixings) {
-  // returns true if the clique was added. the caller applies the implied
-  // fixings (the caller may need to process a column before it is fixed)
+  // returns true if the clique was added; the implied fixings are also
+  // returned if it was not. the caller applies them (the caller may need to
+  // process a column before it is fixed)
   impliedFixings.clear();
   if (!presolveCliqueTable.isAvailable()) return StatusResult(false);
 
+  bool added = false;
   if (!presolveCliqueTable.addClique(*mipsolver, cliquevars, numcliquevars,
-                                     impliedFixings))
+                                     impliedFixings, added))
     return StatusResult(Result::kPrimalInfeasible);
 
   // skip columns already deleted
@@ -5201,7 +5203,7 @@ HPresolve::StatusResult HPresolve::updateCliqueTableAddClique(
         val > model->col_upper_[col] + primal_feastol)
       return StatusResult(Result::kPrimalInfeasible);
   }
-  return StatusResult(true);
+  return StatusResult(added);
 }
 
 bool HPresolve::zeroRowActivityFeasible() const {

@@ -187,11 +187,13 @@ void HPresolveCliqueTable::eliminateCol(const HighsInt col) {
 bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
                                      CliqueVar* cliquevars,
                                      const HighsInt numcliquevars,
-                                     std::vector<CliqueVar>& impliedFixings) {
+                                     std::vector<CliqueVar>& impliedFixings,
+                                     bool& added) {
   // the fixings implied by the clique are derived from the column states and
   // returned to presolve, as in fixCol, without using the domain, which is not
   // set up for propagation in the main presolve loop
   impliedFixings.clear();
+  added = false;
   mipsolver.mipdata_->debugSolution.checkClique(cliquevars, numcliquevars);
 
   // lambda for fixing the column of a literal to the complementary value, i.e.
@@ -265,7 +267,9 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
   // complement (due to substitutions) are reported as false on the stack of
   // infeasible vertices, which is restored afterwards (also if infeasible)
   const size_t numInfeasVertices = table->infeasvertexstack.size();
-  table->doAddClique(cliquevars, numVars, false, kHighsIInf);
+  // the clique is not added if substitutions reduce it to fewer than two
+  // literals
+  added = table->doAddClique(cliquevars, numVars, false, kHighsIInf) != -1;
   bool feasible = true;
   for (size_t k = numInfeasVertices;
        feasible && k < table->infeasvertexstack.size(); ++k)

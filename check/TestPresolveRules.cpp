@@ -798,6 +798,7 @@ TEST_CASE("test-presolve-clique-table-true-literals",
   HPresolveCliqueTable presolveCliqueTable;
   presolveCliqueTable.rebuild(mipsolver.mipdata_->cliquetable);
   std::vector<HighsCliqueTable::CliqueVar> impliedFixings;
+  bool added = false;
 
   // x0 = 1
   REQUIRE(presolveCliqueTable.fixCol(0, true, impliedFixings));
@@ -805,18 +806,98 @@ TEST_CASE("test-presolve-clique-table-true-literals",
 
   // x0 + x1 + (1 - x2) <= 1 with x0 = 1: x1 = 0 and x2 = 1, nothing is added
   HighsCliqueTable::CliqueVar clq1[] = {{0, 1}, {1, 1}, {2, 0}};
-  REQUIRE(presolveCliqueTable.addClique(mipsolver, clq1, 3, impliedFixings));
+  REQUIRE(
+      presolveCliqueTable.addClique(mipsolver, clq1, 3, impliedFixings, added));
+  REQUIRE(!added);
   REQUIRE(impliedFixings.size() == 2);
   REQUIRE(impliedFixings[0] == HighsCliqueTable::CliqueVar(1, 0));
   REQUIRE(impliedFixings[1] == HighsCliqueTable::CliqueVar(2, 1));
 
   // x0 + (1 - x1) <= 1 with x0 = 1 and x1 = 0: two true literals
   HighsCliqueTable::CliqueVar clq2[] = {{0, 1}, {1, 0}};
-  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq2, 2, impliedFixings));
+  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq2, 2, impliedFixings,
+                                         added));
 
   // x0 + x0 <= 1 with x0 = 1: a true literal that occurs twice
   HighsCliqueTable::CliqueVar clq3[] = {{0, 1}, {0, 1}};
-  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq3, 2, impliedFixings));
+  REQUIRE(!presolveCliqueTable.addClique(mipsolver, clq3, 2, impliedFixings,
+                                         added));
+
+  highs.resetThreadScheduler(true);
+}
+
+TEST_CASE("test-presolve-clique-table-added", "[highs_test_presolve_rules]") {
+  // a clique is only reported as added if it has a new edge and does not
+  // reduce to fewer than two literals; fixings are returned in either case
+  HighsLp lp;
+  lp.num_col_ = 3;
+  lp.num_row_ = 1;
+  lp.col_cost_ = {0, 0, 0};
+  lp.col_lower_ = {0, 0, 0};
+  lp.col_upper_ = {1, 1, 1};
+  lp.integrality_.assign(lp.num_col_, HighsVarType::kInteger);
+  lp.row_lower_ = {-kHighsInf};
+  lp.row_upper_ = {3};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 3;
+  lp.a_matrix_.num_row_ = 1;
+  lp.a_matrix_.start_ = {0, 1, 2, 3};
+  lp.a_matrix_.index_ = {0, 0, 0};
+  lp.a_matrix_.value_ = {1, 1, 1};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  mipsolver.mipdata_->setupDomainPropagation();
+
+  HPresolveCliqueTable presolveCliqueTable;
+  presolveCliqueTable.rebuild(mipsolver.mipdata_->cliquetable);
+  std::vector<HighsCliqueTable::CliqueVar> impliedFixings;
+  bool added = false;
+
+  // x0 + x1 <= 1 is a new edge
+  HighsCliqueTable::CliqueVar clq1[] = {{0, 1}, {1, 1}};
+  REQUIRE(
+      presolveCliqueTable.addClique(mipsolver, clq1, 2, impliedFixings, added));
+  REQUIRE(added);
+  REQUIRE(impliedFixings.empty());
+
+  // x1 + x0 <= 1 is a duplicate
+  HighsCliqueTable::CliqueVar clq2[] = {{1, 1}, {0, 1}};
+  REQUIRE(
+      presolveCliqueTable.addClique(mipsolver, clq2, 2, impliedFixings, added));
+  REQUIRE(!added);
+  REQUIRE(impliedFixings.empty());
+
+  // x2 + x2 <= 1 reduces to a single literal: x2 = 0, nothing is added
+  HighsCliqueTable::CliqueVar clq3[] = {{2, 1}, {2, 1}};
+  REQUIRE(
+      presolveCliqueTable.addClique(mipsolver, clq3, 2, impliedFixings, added));
+  REQUIRE(!added);
+  REQUIRE(impliedFixings.size() == 1);
+  REQUIRE(impliedFixings[0] == HighsCliqueTable::CliqueVar(2, 0));
+
+  // x0 + x1 + x2 <= 1 with x2 = 0 is the duplicate x0 + x1 <= 1
+  HighsCliqueTable::CliqueVar clq4[] = {{0, 1}, {1, 1}, {2, 1}};
+  REQUIRE(
+      presolveCliqueTable.addClique(mipsolver, clq4, 3, impliedFixings, added));
+  REQUIRE(!added);
+  REQUIRE(impliedFixings.empty());
 
   highs.resetThreadScheduler(true);
 }

@@ -67,12 +67,13 @@ class HPresolveCliqueTable {
 
   // adds the clique if it has a new edge. the implied fixings are returned in
   // impliedFixings (also if the clique was not added) and are already recorded
-  // in the column states, so presolve must apply them. returns false if
-  // infeasible
+  // in the column states, so presolve must apply them. added is true if a
+  // clique was added to the table. returns false if infeasible
   bool addClique(const HighsMipSolver& mipsolver,
                  HighsCliqueTable::CliqueVar* cliquevars,
                  HighsInt numcliquevars,
-                 std::vector<HighsCliqueTable::CliqueVar>& impliedFixings);
+                 std::vector<HighsCliqueTable::CliqueVar>& impliedFixings,
+                 bool& added);
 
   bool haveCommonClique(HighsCliqueTable::CliqueVar v1,
                         HighsCliqueTable::CliqueVar v2) const;
