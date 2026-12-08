@@ -290,10 +290,12 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
 }
 
 bool HPresolveCliqueTable::haveCommonClique(CliqueVar v1, CliqueVar v2) const {
-  // cliques are stored for the replacement of substituted columns. the
-  // clique table may substitute columns when adding cliques, without
-  // presolve knowing, so substituted columns may still be active in presolve
-  // and their literals are no longer contained in any clique
+  // the clique table substitutes columns when cliques are added outside the
+  // main presolve loop (processNewEdge, e.g. in probing, or in the MIP solver
+  // before a restart or sub-MIP), and presolve applies these substitutions
+  // later (applyConflictGraphSubstitutions). until then, substituted columns
+  // are still active in presolve, but their literals are in no clique, so the
+  // cliques are stored for their replacements
   table->resolveSubstitution(v1);
   table->resolveSubstitution(v2);
   // literals of different columns can resolve to the same column.
