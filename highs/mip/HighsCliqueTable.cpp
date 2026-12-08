@@ -868,7 +868,6 @@ HighsInt HighsCliqueTable::findIdenticalClique(const HighsDomain& globaldom,
       shortest = cliquevars[i];
   if (numLargeCliques(shortest) == 0) return -1;
 
-  iscandidate.resize(invertedHashList.size());
   for (HighsInt i = 0; i != numcliquevars; ++i)
     iscandidate[cliquevars[i].index()] = true;
 
