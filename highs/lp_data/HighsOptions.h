@@ -384,6 +384,7 @@ struct HighsOptionsStruct {
   HighsInt simplex_update_limit;
   HighsInt simplex_min_concurrency;
   HighsInt simplex_max_concurrency;
+  HighsInt simplex_callback_frequency;
 
   std::string log_file;
   // Three bools are deprecated: remove in V2.0
@@ -582,6 +583,7 @@ struct HighsOptionsStruct {
         simplex_update_limit(0),
         simplex_min_concurrency(0),
         simplex_max_concurrency(0),
+        simplex_callback_frequency(0),
         log_file(""),
         write_model_to_file(false),
         write_presolved_model_to_file(false),
@@ -1009,6 +1011,13 @@ class HighsOptions : public HighsOptionsStruct {
                             kSimplexConcurrencyLimit, kSimplexConcurrencyLimit);
     records.push_back(record_int);
 
+    record_int =
+        new OptionRecordInt("simplex_callback_frequency",
+                            "Frequency of the (per-iteration) simplex callback",
+                            advanced, &simplex_callback_frequency, 1,
+                            kSimplexCallbackFrequencyDefault, kHighsIInf);
+    records.push_back(record_int);
+
     record_bool =
         new OptionRecordBool("output_flag", "Enables or disables solver output",
                              advanced, &output_flag, true);
@@ -1355,9 +1364,10 @@ class HighsOptions : public HighsOptionsStruct {
     records.push_back(record_string);
 
     record_double = new OptionRecordDouble(
-        "ipm_optimality_tolerance", "IPM optimality tolerance", advanced,
-        &ipm_optimality_tolerance, kMinimumIpmTolerance, kDefaultIpmTolerance,
-        kHighsInf);
+        "ipm_optimality_tolerance",
+        "IPM optimality tolerance: redundant option!", advanced,
+        &ipm_optimality_tolerance, kDefaultOptimalityTolerance,
+        kDefaultOptimalityTolerance, kDefaultOptimalityTolerance);
     records.push_back(record_double);
 
     record_bool = new OptionRecordBool(
@@ -1470,9 +1480,10 @@ class HighsOptions : public HighsOptionsStruct {
     records.push_back(record_int);
 
     record_double = new OptionRecordDouble(
-        "pdlp_optimality_tolerance", "PDLP optimality tolerance", advanced,
-        &pdlp_optimality_tolerance, kMinimumKktTolerance, kDefaultKktTolerance,
-        kHighsInf);
+        "pdlp_optimality_tolerance",
+        "PDLP optimality tolerance: redundant option!", advanced,
+        &pdlp_optimality_tolerance, kDefaultOptimalityTolerance,
+        kDefaultOptimalityTolerance, kDefaultOptimalityTolerance);
     records.push_back(record_double);
 
     record_bool = new OptionRecordBool("test_qp_oracle",
@@ -1772,8 +1783,8 @@ class HighsOptions : public HighsOptionsStruct {
     record_double = new OptionRecordDouble(
         "start_crossover_tolerance",
         "Tolerance to be satisfied before IPM crossover will start", advanced,
-        &start_crossover_tolerance, kMinimumIpmTolerance, kDefaultIpmTolerance,
-        kHighsInf);
+        &start_crossover_tolerance, kMinimumOptimalityTolerance,
+        kDefaultOptimalityTolerance, kHighsInf);
     records.push_back(record_double);
 
     record_bool = new OptionRecordBool(
@@ -1842,6 +1853,10 @@ class HighsOptions : public HighsOptionsStruct {
   }
   double getMipDualFeasibilityTolerance() const {
     return this->mip_feasibility_tolerance * 0.1;
+  }
+  // Alias to this->highs_debug_level being positive
+  bool diagnostics() const {
+    return this->highs_debug_level >= kHighsDebugLevelCheap;
   }
 };
 

@@ -39,7 +39,7 @@ void HPresolveCliqueTable::checkCompactClique(const HighsInt cliqueId,
     table->removeClique(cliqueId, false);
     table->doAddClique(shortenedClique.data(),
                        static_cast<HighsInt>(shortenedClique.size()), equality,
-                       origin);
+                       origin, false);
   }
 }
 
@@ -112,7 +112,9 @@ bool HPresolveCliqueTable::fixCol(HighsInt col, bool val,
       const bool equality = clique.equality;
       const HighsInt origin = clique.origin;
       ++clique.numZeroFixed;
-      const HighsInt actualSize = clique.end - clique.start;
+      // a smaller clique may be extendable again
+      clique.maximal = false;
+      const HighsInt actualSize = clique.size();
       const HighsInt activeSize = clique.numActive();
       if (activeSize <= 1) {
         if (equality) {
@@ -169,7 +171,9 @@ void HPresolveCliqueTable::eliminateCol(const HighsInt col) {
     ++clique.numZeroFixed;
     clique.origin = -1;
     clique.equality = false;
-    const HighsInt actualSize = clique.end - clique.start;
+    // a smaller clique may be extendable again
+    clique.maximal = false;
+    const HighsInt actualSize = clique.size();
     const HighsInt activeSize = clique.numActive();
     if (activeSize <= 1) {
       table->removeClique(cliqueId, false);
@@ -375,8 +379,7 @@ bool HPresolveCliqueTable::substituteCol(
     // has to take value 0
     potentialFixings.push_back(substVar.complement());
     shortenedClique.clear();
-    shortenedClique.reserve(table->cliques[cliqueId].end -
-                            table->cliques[cliqueId].start);
+    shortenedClique.reserve(table->cliques[cliqueId].size());
     for (HighsInt i = table->cliques[cliqueId].start;
          i != table->cliques[cliqueId].end; ++i) {
       if (i != substPos && i != replacePos &&
