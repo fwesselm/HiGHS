@@ -458,6 +458,17 @@ class HighsCliqueTable {
   bool fixCol(HighsDomain& globaldom, CliqueVar v,
               bool doProcessInfeasibleVertices = false);
 
+  // result of a new edge v1 + v2 <= 1 that follows from the edge itself or from
+  // existing edges, without using the domain
+  enum class NewEdgeResult {
+    kNone,       // no implication
+    kFixFirst,   // the column of v1 is fixed to its complementary value
+    kFixSecond,  // the column of v2 is fixed to its complementary value
+    kRedundant,  // v2 is the complement of v1, the edge is always satisfied
+  };
+
+  NewEdgeResult analyseNewEdge(CliqueVar v1, CliqueVar v2);
+
   bool processNewEdge(HighsDomain& globaldom, CliqueVar v1, CliqueVar v2);
 
   // returns the id of the added clique, or -1 if no clique was added (fewer

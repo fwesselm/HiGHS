@@ -737,52 +737,63 @@ bool HighsCliqueTable::fixCol(HighsDomain& globaldom, CliqueVar v,
   return true;
 }
 
+HighsCliqueTable::NewEdgeResult HighsCliqueTable::analyseNewEdge(CliqueVar v1,
+                                                                 CliqueVar v2) {
+  // literals of the same column: v1 + v1 <= 1 implies v1 = 0, and
+  // v1 + (1 - v1) <= 1 always holds
+  if (v1.col == v2.col)
+    return v1.val == v2.val ? NewEdgeResult::kFixFirst
+                            : NewEdgeResult::kRedundant;
+
+  // the new edge together with an existing edge (1 - v1) + v2 <= 1 implies
+  // v2 = 0, together with an existing edge v1 + (1 - v2) <= 1 it implies v1 = 0
+  if (haveCommonClique(v1.complement(), v2)) return NewEdgeResult::kFixSecond;
+  if (haveCommonClique(v2.complement(), v1)) return NewEdgeResult::kFixFirst;
+  return NewEdgeResult::kNone;
+}
+
 bool HighsCliqueTable::processNewEdge(HighsDomain& globaldom, CliqueVar v1,
                                       CliqueVar v2) {
-  if (v1.col == v2.col) {
-    if (v1.val == v2.val) {
+  switch (analyseNewEdge(v1, v2)) {
+    case NewEdgeResult::kFixFirst:
       fixCol(globaldom, v1, true);
       return false;
-    }
-
-    return true;
+    case NewEdgeResult::kFixSecond:
+      fixCol(globaldom, v2, true);
+      return false;
+    case NewEdgeResult::kRedundant:
+      return true;
+    case NewEdgeResult::kNone:
+      break;
   }
 
   // invertedEdgeCache.erase(sortedEdge(v1, v2));
 
-  if (haveCommonClique(v1.complement(), v2)) {
-    fixCol(globaldom, v2, true);
-    return false;
-  } else if (haveCommonClique(v2.complement(), v1)) {
-    fixCol(globaldom, v1, true);
-    return false;
-  } else {
-    // return if complements are not in a clique
-    if (!foundCover(globaldom, v1.complement(), v2.complement())) return false;
-    if (globaldom.infeasible()) return true;
+  // return if complements are not in a clique
+  if (!foundCover(globaldom, v1.complement(), v2.complement())) return false;
+  if (globaldom.infeasible()) return true;
 
-    foundCover(globaldom, v1, v2);
-    if (globaldom.isFixed(v1.col) || globaldom.isFixed(v2.col) ||
-        globaldom.infeasible())
-      return true;
-
-    Substitution substitution;
-    if (v2.col < v1.col) {
-      if (v1.val == 1) v2 = v2.complement();
-
-      substitution.substcol = v1.col;
-      substitution.replace = v2;
-    } else {
-      if (v2.val == 1) v1 = v1.complement();
-
-      substitution.substcol = v2.col;
-      substitution.replace = v1;
-    }
-
-    recordSubstitution(substitution);
-
+  foundCover(globaldom, v1, v2);
+  if (globaldom.isFixed(v1.col) || globaldom.isFixed(v2.col) ||
+      globaldom.infeasible())
     return true;
+
+  Substitution substitution;
+  if (v2.col < v1.col) {
+    if (v1.val == 1) v2 = v2.complement();
+
+    substitution.substcol = v1.col;
+    substitution.replace = v2;
+  } else {
+    if (v2.val == 1) v1 = v1.complement();
+
+    substitution.substcol = v2.col;
+    substitution.replace = v1;
   }
+
+  recordSubstitution(substitution);
+
+  return true;
 }
 
 void HighsCliqueTable::replaceLiteral(const CliqueVar substitutedVar,

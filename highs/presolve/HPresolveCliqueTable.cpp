@@ -15,6 +15,7 @@
 
 using CliqueVar = HighsCliqueTable::CliqueVar;
 using Clique = HighsCliqueTable::Clique;
+using NewEdgeResult = HighsCliqueTable::NewEdgeResult;
 
 void HPresolveCliqueTable::rebuild(HighsCliqueTable& table) {
   setCliqueTable(&table);
@@ -240,22 +241,32 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
     }
     if (numVars < 2 || numVars > maxNumCliqueVars) return true;
 
-    // a new edge v1 + v2 <= 1 together with an existing edge v1 + (1 - v2) <= 1
-    // makes v1 false
+    // a new edge can fix one of its literals to 0 (then the literals are
+    // checked again), or it can contain a literal and its complement
     for (HighsInt i = 0; i < numVars - 1 && !newFixing; ++i) {
       for (HighsInt j = i + 1; j < numVars; ++j) {
         CliqueVar v1 = cliquevars[i];
         CliqueVar v2 = cliquevars[j];
         if (table->haveCommonClique(v1, v2)) continue;
         hasNewEdge = true;
-        CliqueVar falseLiteral;
-        if (table->haveCommonClique(v2.complement(), v1))
-          falseLiteral = v1;
-        else if (table->haveCommonClique(v1.complement(), v2))
-          falseLiteral = v2;
-        else
-          continue;
-        if (!fixToComplementaryVal(falseLiteral)) return false;
+        switch (table->analyseNewEdge(v1, v2)) {
+          case NewEdgeResult::kNone:
+            continue;
+          case NewEdgeResult::kRedundant:
+            // v1 + (1 - v1) = 1, so the literals of all other columns are fixed
+            // to 0 and the clique is not added
+            for (HighsInt k = 0; k != numVars; ++k)
+              if (cliquevars[k].col != v1.col &&
+                  !fixToComplementaryVal(cliquevars[k]))
+                return false;
+            return true;
+          case NewEdgeResult::kFixFirst:
+            if (!fixToComplementaryVal(v1)) return false;
+            break;
+          case NewEdgeResult::kFixSecond:
+            if (!fixToComplementaryVal(v2)) return false;
+            break;
+        }
         newFixing = true;
         break;
       }
@@ -264,11 +275,11 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
   if (!hasNewEdge) return true;
 
   // add the clique. literals that occur twice or together with their
-  // complement (due to substitutions) are reported as false on the stack of
-  // infeasible vertices, which is restored afterwards (also if infeasible)
+  // complement are handled by the pair loop above; if doAddClique still finds
+  // any, it pushes the literals to be fixed to 0 on the stack of infeasible
+  // vertices, which is restored afterwards (also if infeasible)
   const size_t numInfeasVertices = table->infeasvertexstack.size();
-  // the clique is not added if substitutions reduce it to fewer than two
-  // literals
+  // the clique is not added if it reduces to fewer than two literals
   added = table->doAddClique(cliquevars, numVars, false, kHighsIInf) != -1;
   bool feasible = true;
   for (size_t k = numInfeasVertices;
