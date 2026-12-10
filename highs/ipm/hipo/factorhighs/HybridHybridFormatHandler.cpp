@@ -11,42 +11,29 @@
 namespace hipo {
 
 HybridHybridFormatHandler::HybridHybridFormatHandler(
-    const Symbolic& S, Int sn, DataCollector& data,
-    std::vector<double>& frontal, double* clique_ptr, const FHoptions& FH_opt)
-    : FormatHandler(S, sn, frontal, clique_ptr, FH_opt),
+    const Symbolic& S, Int sn, DataCollector& data, double* frontal,
+    double* clique_ptr, const FHoptions& FH_opt,
+    const FactoriseOutputs& outputs)
+    : FormatHandler(S, sn, frontal, clique_ptr, FH_opt, outputs),
       data_{data},
       nb_{FH_opt_.nb} {
-  // initialise frontal and clique
+  // initialise frontal; the clique is initialised where it is stored
   initFrontal();
+}
 
-  // if CliqueStack is used, clique_ptr already points to a valid region of
-  // memory for the clique. Otherwise, allocate it locally.
-  if (!clique_ptr_) initClique();
+Int64 HybridHybridFormatHandler::frontalSize(Int ldf, Int sn_size, Int nb) {
+  // the last block of columns has last_jb columns
+  const Int n_blocks = (sn_size - 1) / nb + 1;
+  const Int last_jb = sn_size - (n_blocks - 1) * nb;
+  return diagStart(ldf, nb, n_blocks - 1) +
+         (Int64)(ldf - (n_blocks - 1) * nb) * last_jb;
 }
 
 void HybridHybridFormatHandler::initFrontal() {
-  const Int n_blocks = (sn_size_ - 1) / nb_ + 1;
-  diag_start_.resize(n_blocks);
-  Int64 frontal_size =
-      getDiagStart(ldf_, sn_size_, nb_, n_blocks, diag_start_) +
-      extra_space_frontal;
-  frontal_.resize(frontal_size);
-  std::memset(frontal_.data(), 0, frontal_size * sizeof(double));
-
-  // NB: extra_space_frontal is not strictly needed. However, it removes some
-  // weird problem on windows in debug. Who knows what's happening...
-
-  // frontal_ is actually allocated just the first time, then the memory is
-  // reused from the previous factorisations and just initialised.
-}
-
-void HybridHybridFormatHandler::initClique() {
-  clique_.resize(S_->cliqueSize(sn_));
-
-  // If the clique size is zero, do not access the underlying pointer. This
-  // causes strange issues on windows. It's not a problem if clique_ptr_ remains
-  // null, because it will never be used in that case.
-  if (!clique_.empty()) clique_ptr_ = clique_.data();
+  // frontal_ points to the storage of the supernode within the factor, which
+  // Factorise allocates; here it is only initialised.
+  const Int64 frontal_size = frontalSize(ldf_, sn_size_, nb_);
+  std::memset(frontal_, 0, frontal_size * sizeof(double));
 }
 
 void HybridHybridFormatHandler::assembleFrontal(Int i, Int j, double val) {
@@ -54,7 +41,8 @@ void HybridHybridFormatHandler::assembleFrontal(Int i, Int j, double val) {
   Int ldb = ldf_ - block_id * nb_;
   Int i_in_block = i - block_id * nb_;
   Int j_in_block = j - block_id * nb_;
-  frontal_[diag_start_[block_id] + i_in_block + ldb * j_in_block] = val;
+  frontal_[diagStart(ldf_, nb_, block_id) + i_in_block + ldb * j_in_block] =
+      val;
 }
 
 void HybridHybridFormatHandler::assembleFrontalMultiple(
@@ -71,38 +59,39 @@ void HybridHybridFormatHandler::assembleFrontalMultiple(
   Int ldb = ldf_ - block_frontal_id * nb_;
   Int row_f_local = row_f - block_frontal_id * nb_;
   Int col_f_local = col_f - block_frontal_id * nb_;
+  const Int64 diag_start = diagStart(ldf_, nb_, block_frontal_id);
 
   if (num > kMinConsecutiveSums)
     callAndTime_daxpy(
         num, 1.0,
         &child_data[start_block_child + col_c_local + jb_child * row_c_local],
-        jb_child,
-        &frontal_[diag_start_[block_frontal_id] + row_f_local +
-                  ldb * col_f_local],
-        1, data_);
+        jb_child, &frontal_[diag_start + row_f_local + ldb * col_f_local], 1,
+        data_);
   else {
-    frontal_[diag_start_[block_frontal_id] + row_f_local + ldb * col_f_local] +=
+    frontal_[diag_start + row_f_local + ldb * col_f_local] +=
         child_data[start_block_child + col_c_local + jb_child * row_c_local];
     num = 1;
   }
 }
 
-Int HybridHybridFormatHandler::denseFactorise(double reg_thresh) {
+Int HybridHybridFormatHandler::denseFactorise(double reg_thresh,
+                                              const double* static_reg,
+                                              ScratchArena& scratch) {
   Int status;
 
   // either clique is valid, or clique is not needed
   assert(clique_ptr_ || ldf_ == sn_size_);
 
-  status = denseFactFP2FH(frontal_.data(), ldf_, sn_size_, nb_, data_);
+  status = denseFactFP2FH(frontal_, ldf_, sn_size_, nb_, scratch, data_);
   if (status) return status;
 
   // find the position within pivot_sign corresponding to this supernode
   Int sn_start = S_->snStart(sn_);
   const Int* pivot_sign = &S_->pivotSign().data()[sn_start];
 
-  status = denseFactFH('H', ldf_, sn_size_, frontal_.data(), clique_ptr_,
-                       pivot_sign, reg_thresh, local_reg_.data(), swaps_.data(),
-                       pivot_2x2_.data(), data_, FH_opt_);
+  status = denseFactFH('H', ldf_, sn_size_, frontal_, clique_ptr_, pivot_sign,
+                       static_reg, reg_thresh, reg_, unreg_pivots_, swaps_,
+                       pivot_2x2_, scratch, data_, FH_opt_);
 
   return status;
 }
@@ -235,56 +224,6 @@ void HybridHybridFormatHandler::assembleChild(Int child_sn,
   HIPO_CLOCK_START(2);
   assembleClique(child_data, child_clique_size, child_sn);
   HIPO_CLOCK_STOP(2, data_, kTimeFactoriseAssembleChildrenClique);
-}
-
-void HybridHybridFormatHandler::extremeEntries() {
-#ifdef HIPO_COLLECT_EXPENSIVE_DATA
-  double minD = 1e100;
-  double maxD = 0.0;
-  double minoffD = 1e100;
-  double maxoffD = 0.0;
-
-  // number of blocks of columns
-  const Int n_blocks = (sn_size_ - 1) / nb_ + 1;
-
-  // index to access frontal
-  Int64 index{};
-
-  // go through blocks of columns for this supernode
-  for (Int j = 0; j < n_blocks; ++j) {
-    // number of columns in the block
-    const Int jb = std::min(nb_, sn_size_ - nb_ * j);
-
-    for (Int k = 0; k < jb; ++k) {
-      // off diagonal entries
-      for (Int i = 0; i < k; ++i) {
-        if (frontal_[index] != 0.0) {
-          minoffD = std::min(minoffD, std::abs(frontal_[index]));
-          maxoffD = std::max(maxoffD, std::abs(frontal_[index]));
-        }
-        index++;
-      }
-
-      // diagonal entry
-      minD = std::min(minD, std::abs(1.0 / frontal_[index]));
-      maxD = std::max(maxD, std::abs(1.0 / frontal_[index]));
-
-      index += jb - k;
-    }
-
-    const Int64 entries_left = (Int64)(ldf_ - nb_ * j - jb) * jb;
-
-    for (Int64 i = 0; i < entries_left; ++i) {
-      if (frontal_[index] != 0.0) {
-        minoffD = std::min(minoffD, std::abs(frontal_[index]));
-        maxoffD = std::max(maxoffD, std::abs(frontal_[index]));
-      }
-      index++;
-    }
-  }
-
-  data_.setExtremeEntries(minD, maxD, minoffD, maxoffD);
-#endif
 }
 
 }  // namespace hipo

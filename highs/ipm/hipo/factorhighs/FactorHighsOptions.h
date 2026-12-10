@@ -17,12 +17,15 @@ struct FHoptions {
   double reg_d = 0.0;
   Int nb = kBlockSize;
   bool pivoting = true;
+  bool drop_bad_pivots = false;
   bool one_indexing = false;
   bool parallel_tree = false;
   bool parallel_node = false;
   bool parallel_forward = false;
   bool parallel_backward = false;
   bool parallel_diag = false;
+  double memory_limit = kHighsInf;
+  double base_memory = 0.0;
 };
 
 }  // namespace hipo
