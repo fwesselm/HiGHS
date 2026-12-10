@@ -1150,8 +1150,11 @@ void HighsImplications::findConflictingImplications(
   // their ranges. a literal without a range does not restrict col; an
   // infeasible literal contributes an empty range
   for (const ImpliedRange& range : impliedRanges) {
+    // each binary is handled once, from its literal with value 0
     if (range.literal.val != 0) continue;
     HighsInt pos = impliedRangePos[range.literal.complement().index()];
+    // the complementary literal does not restrict col, so neither does the
+    // union
     if (pos == -1) continue;
     const ImpliedRange& complementRange = impliedRanges[pos];
     double unionLb = kHighsInf;
