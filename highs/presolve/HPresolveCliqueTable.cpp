@@ -209,7 +209,6 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
 
   // as in HighsCliqueTable::addClique, larger cliques are not added, and
   // neither are cliques without a new edge
-  const HighsInt maxNumCliqueVars = 100;
   HighsInt numVars = numcliquevars;
   bool hasNewEdge = false;
   bool newFixing = true;
@@ -239,7 +238,8 @@ bool HPresolveCliqueTable::addClique(const HighsMipSolver& mipsolver,
         if (!fixToComplementaryVal(cliquevars[i])) return false;
       return true;
     }
-    if (numVars < 2 || numVars > maxNumCliqueVars) return true;
+    if (numVars < 2 || numVars > HighsCliqueTable::maxNumCliqueVars)
+      return true;
 
     // a new edge can fix one of its literals to 0 (then the literals are
     // checked again), or it can contain a literal and its complement

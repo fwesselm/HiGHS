@@ -942,7 +942,6 @@ void HighsCliqueTable::addClique(const HighsMipSolver& mipsolver,
                                  bool equality, HighsInt origin) {
   HighsDomain& globaldom = mipsolver.mipdata_->getDomain();
   mipsolver.mipdata_->debugSolution.checkClique(cliquevars, numcliquevars);
-  const HighsInt maxNumCliqueVars = 100;
 
   // lambda for complementing clique
   auto complementClique = [&]() {

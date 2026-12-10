@@ -412,6 +412,10 @@ class HighsCliqueTable {
   }
 
  public:
+  // the edges of larger cliques are not checked when they are added, so they
+  // are only added if they come from a row
+  static constexpr HighsInt maxNumCliqueVars = 100;
+
   int64_t numNeighbourhoodQueries;
 
   HighsCliqueTable(HighsInt ncols) {
