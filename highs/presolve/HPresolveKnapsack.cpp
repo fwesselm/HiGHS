@@ -200,8 +200,8 @@ bool liftKnapsackWeights(KnapsackRow& knapsack,
     // maxActivity. Lift its weight to capacity - maxActivity.
     // Consider the knapsack
     // 6.5 x_1 + 5.5 x_2 + 2.5 x_3 + 2.5 x_4 + 2 x_5 <= 10
-    // With x_1 = 1 at most two of the small items fit, so their activity is
-    // at most 2.5 + 2.5 = 5. Change the knapsack to
+    // With x_1 = 1 the residual capacity is 3.5, so at most one of the small
+    // items fits and their activity is at most 2.5. Change the knapsack to
     // 7.5 x_1 + 5.5 x_2 + 2.5 x_3 + 2.5 x_4 + 2 x_5 <= 10
     const HighsCDouble maxActivity =
         boundKnapsackActivity(prefixSum, first, numNonZeros, residual, feastol);
