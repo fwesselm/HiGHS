@@ -75,6 +75,13 @@ class HighsImplications {
     }
   };
 
+  // variable bound together with the column it depends on; col is -1 if there
+  // is none
+  struct ColVarBound {
+    HighsInt col;
+    VarBound bound;
+  };
+
  private:
   std::vector<HighsHashTree<HighsInt, VarBound>> vubs;
   std::vector<HighsHashTree<HighsInt, VarBound>> vlbs;
@@ -270,15 +277,11 @@ class HighsImplications {
     return rowToVarBounds[row];
   }
 
-  std::pair<HighsInt, VarBound> getBestVub(HighsInt col,
-                                           const HighsSolution& lpSolution,
-                                           double& bestUb,
-                                           const HighsDomain& globaldom) const;
+  ColVarBound getBestVub(HighsInt col, const HighsSolution& lpSolution,
+                         double& bestUb, const HighsDomain& globaldom) const;
 
-  std::pair<HighsInt, VarBound> getBestVlb(HighsInt col,
-                                           const HighsSolution& lpSolution,
-                                           double& bestLb,
-                                           const HighsDomain& globaldom) const;
+  ColVarBound getBestVlb(HighsInt col, const HighsSolution& lpSolution,
+                         double& bestLb, const HighsDomain& globaldom) const;
 
   bool runProbing(HighsInt col, HighsInt& numReductions);
 
