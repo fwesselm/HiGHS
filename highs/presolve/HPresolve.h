@@ -674,6 +674,7 @@ class HPresolve {
   Result presolveTestTransformColumn(HighsPostsolveStack& postsolve_stack,
                                      HighsInt col, double scale,
                                      double constant);
+  Result presolveTestConvertImpliedInteger(HighsInt col);
   Result presolveTestSubstitute(HighsPostsolveStack& postsolve_stack,
                                 HighsInt substcol, HighsInt staycol,
                                 double offset, double scale);

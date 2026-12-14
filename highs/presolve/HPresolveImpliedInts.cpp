@@ -5,6 +5,7 @@
 /*    Available as open-source under the MIT License                     */
 /*                                                                       */
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+#include "mip/HighsMipSolverData.h"
 #include "presolve/HPresolve.h"
 #include "presolve/HPresolveUtils.h"
 
@@ -158,6 +159,10 @@ HPresolve::StatusResult HPresolve::convertImpliedInteger(HighsInt col,
 
   // convert to implied integer
   model->integrality_[col] = HighsVarType::kImplicitInteger;
+
+  // round implications and variable bounds on the column
+  if (mipsolver != nullptr)
+    mipsolver->mipdata_->implications.roundColumnBounds(col);
 
   if (row != -1) {
     // use row index supplied by caller (e.g. singleton)

@@ -517,23 +517,58 @@ void HighsImplications::addImplication(ImplIdx idx, HighsInt implCol,
 
 void HighsImplications::strengthenVarBound(VarBound& vbnd,
                                            HighsInt multiplier) const {
-  // try to strengthen variable bound constraint x + a * y <= b by computing
-  // MIR cut. since x is a general-integer variable (with integral bounds) and
-  // its coefficient is 1.0, it is not shifted (or complemented). similarly,
-  // since y is a binary variable (i.e., its lower bound is 0.0), it does not
-  // need to be shifted, and we also do not try to complement it.
-  if (std::abs(vbnd.coef) == kHighsInf || std::abs(vbnd.constant) == kHighsInf)
-    return;
-  constexpr double f0min = 0.005;
-  constexpr double f0max = 0.995;
-  double downrhs = std::floor(multiplier * vbnd.constant);
-  double f0 = multiplier * vbnd.constant - downrhs;
-  if (f0 < f0min || f0 > f0max) return;
-  double downaj = std::floor(-multiplier * vbnd.coef + kHighsTiny);
-  double fj = -multiplier * vbnd.coef - downaj;
-  vbnd.constant = multiplier * downrhs;
-  vbnd.coef = -multiplier * (downaj + std::max(fj - f0, 0.0) / (1.0 - f0));
-};
+  // strengthen the variable bound x <= coef * y + constant (multiplier = 1) or
+  // x >= coef * y + constant (multiplier = -1), where x is integer and y is
+  // binary. the bounds on x for y = 0 and y = 1 are rounded separately, and
+  // the variable bound is replaced by the line through the two rounded bounds.
+  // this is the convex hull of the disjunction y = 0 or y = 1, and it equals
+  // the stronger of the MIR cuts with and without complementing y.
+  if (std::abs(vbnd.constant) == kHighsInf) return;
+  // bounds on x for y = 0 and y = 1
+  double valueZero, valueOne;
+  if (vbnd.coef > 0) {
+    valueZero = vbnd.minValue();
+    valueOne = vbnd.maxValue();
+  } else {
+    valueZero = vbnd.maxValue();
+    valueOne = vbnd.minValue();
+  }
+  // rounded bounds on x for y = 0 and y = 1
+  double boundZero = multiplier * std::floor(multiplier * valueZero +
+                                             mipsolver.mipdata_->feastol);
+  double boundOne = multiplier * std::floor(multiplier * valueOne +
+                                            mipsolver.mipdata_->feastol);
+  vbnd.coef = boundOne - boundZero;
+  vbnd.constant = boundZero;
+}
+
+void HighsImplications::roundColumnBounds(HighsInt col) {
+  // round implied bounds on integral column
+  reverseImplications[col].for_each([&](HighsInt binCol, bool) {
+    for (HighsInt val = 0; val != 2; val++) {
+      Implication* implic = implications[ImplIdx{binCol, val}].find(col);
+      if (implic) {
+        implic->lb = std::ceil(implic->lb - mipsolver.mipdata_->feastol);
+        implic->ub = std::floor(implic->ub + mipsolver.mipdata_->feastol);
+      }
+    }
+  });
+
+  // strengthen variable bounds on integral column. a variable bound with a
+  // zero coefficient is a plain bound and is removed, as in addVLB and addVUB
+  auto strengthenVarBounds = [&](HighsHashTree<HighsInt, VarBound>& varBounds,
+                                 HighsInt multiplier) {
+    std::vector<HighsInt> delVbds;
+    varBounds.for_each([&](HighsInt vbCol, VarBound& vb) {
+      strengthenVarBound(vb, multiplier);
+      if (vb.coef == 0.0) delVbds.push_back(vbCol);
+    });
+    for (HighsInt vbCol : delVbds) varBounds.erase(vbCol);
+    numVarBounds -= delVbds.size();
+  };
+  strengthenVarBounds(vlbs[col], HighsInt{-1});
+  strengthenVarBounds(vubs[col], HighsInt{1});
+}
 
 void HighsImplications::rowModified(HighsInt row) {
   rowToVarBounds[row].for_each([&](HighsInt col, HighsInt binaryCol) {

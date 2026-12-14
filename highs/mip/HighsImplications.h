@@ -23,9 +23,23 @@ class HighsLpRelaxation;
 class HighsImplications {
   HighsInt nextCleanupCall;
 
+ public:
   struct Implication {
-    double lb = -kHighsInf;
-    double ub = kHighsInf;
+    double lb;
+    double ub;
+    Implication() : lb(-kHighsInf), ub(kHighsInf) {}
+    Implication(double lb, double ub) : lb(lb), ub(ub) {}
+  };
+
+ private:
+  struct ImplIdx {
+    HighsInt col;
+    HighsInt val;
+    operator size_t() const {
+      assert(col >= 0);
+      assert(val == 0 || val == 1);
+      return 2 * col + val;
+    }
   };
 
   std::vector<HighsDomainChange> implicationsDown;
@@ -37,17 +51,9 @@ class HighsImplications {
   int64_t numVarBounds;
   int64_t maxVarBounds;
 
-  struct ImplIdx {
-    HighsInt col;
-    HighsInt val;
-    operator size_t() const {
-      assert(col >= 0);
-      assert(val == 0 || val == 1);
-      return 2 * col + val;
-    }
-  };
-
   bool computeImplications(HighsInt col, bool val);
+
+  void addImplication(ImplIdx idx, HighsInt implCol, Implication implic);
 
  public:
   struct VarBound {
@@ -166,7 +172,10 @@ class HighsImplications {
     return hasProbed[ImplIdx{col, val}];
   }
 
-  void addImplication(ImplIdx idx, HighsInt implCol, Implication implic);
+  void addImplication(HighsInt col, HighsInt val, HighsInt implCol,
+                      Implication implic) {
+    addImplication(ImplIdx{col, val}, implCol, implic);
+  }
 
   bool tooManyVarBounds() const { return numVarBounds >= maxVarBounds; }
 
@@ -184,7 +193,10 @@ class HighsImplications {
   void addVLB(HighsInt col, HighsInt vlbcol, double vlbcoef, double vlbconstant,
               double collowerbound, bool colisinteger, HighsInt origin = -1);
 
-  void columnTransformed(HighsInt col, double scale, double constant) {
+  void roundColumnBounds(HighsInt col);
+
+  void columnTransformed(HighsInt col, double scale, double constant,
+                         bool isIntegral) {
     // Update implications affected by transformation
     auto changeImplications = [&](HighsInt binCol, bool) {
       for (HighsInt val = 0; val != 2; val++) {
@@ -212,6 +224,9 @@ class HighsImplications {
     vlbs[col].for_each(transformVbd);
     vubs[col].for_each(transformVbd);
 
+    // bounds on an integral column are rounded after the transformation
+    if (isIntegral) roundColumnBounds(col);
+
     // Update substitutions affected by transformation
     for (auto& substitution : substitutions) {
       if (substitution.substcol == col) {
@@ -222,6 +237,14 @@ class HighsImplications {
     }
   }
 
+  const HighsHashTree<HighsInt, Implication>& getImplications(
+      HighsInt col, HighsInt val) const {
+    return implications[ImplIdx{col, val}];
+  }
+  const HighsHashTree<HighsInt, bool>& getReverseImplications(
+      HighsInt col) const {
+    return reverseImplications[col];
+  }
   const HighsHashTree<HighsInt, VarBound>& getVlbs(HighsInt col) const {
     return vlbs[col];
   }

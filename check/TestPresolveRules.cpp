@@ -1786,6 +1786,273 @@ TEST_CASE("test-transform-column-inherited-clique-table",
   HighsTaskExecutor::shutdown(true);
 }
 
+TEST_CASE("test-add-var-bound-rounding", "[highs_test_presolve_rules]") {
+  // variable bounds on an integer column are strengthened when they are added:
+  // the bounds on the column for y = 0 and y = 1 are rounded separately. the
+  // constant terms for x0, x1 and x2 are integral, so the MIR cut without
+  // complementing y does not change these variable bounds. for x3 and x4, it
+  // gives the weaker x3 <= -0.4 * y + 2 and x4 <= 0.625 * y
+  //
+  // row 0: x0 + 2.5 * y <= 5     ->   x0 <= -3 * y + 5
+  // row 1: x1 - 1.5 * y <= 0     ->   x1 <= y
+  // row 2: x2 - 1.5 * y >= 0     ->   x2 >= 2 * y
+  // row 3: x3 + 0.7 * y <= 2.5   ->   x3 <= -y + 2
+  // row 4: x4 - 0.5 * y <= 0.2   ->   x4 <= 0 (not added)
+  // x0, ..., x4 integer in [0, 5], y binary
+  HighsLp lp;
+  lp.num_col_ = 6;
+  lp.num_row_ = 5;
+  lp.sense_ = ObjSense::kMinimize;
+  lp.col_cost_ = {0, 0, 0, 0, 0, 0};
+  lp.col_lower_ = {0, 0, 0, 0, 0, 0};
+  lp.col_upper_ = {5, 5, 5, 5, 5, 1};
+  lp.integrality_.assign(lp.num_col_, HighsVarType::kInteger);
+  lp.row_lower_ = {-kHighsInf, -kHighsInf, 0, -kHighsInf, -kHighsInf};
+  lp.row_upper_ = {5, 0, kHighsInf, 2.5, 0.2};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 6;
+  lp.a_matrix_.num_row_ = 5;
+  lp.a_matrix_.start_ = {0, 1, 2, 3, 4, 5, 10};
+  lp.a_matrix_.index_ = {0, 1, 2, 3, 4, 0, 1, 2, 3, 4};
+  lp.a_matrix_.value_ = {1, 1, 1, 1, 1, 2.5, -1.5, -1.5, 0.7, -0.5};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  mipsolver.mipdata_->setupDomainPropagation();
+
+  // variable bounds from rows 0, ..., 4 (normally added by probing)
+  HighsImplications& implications = mipsolver.mipdata_->implications;
+  implications.addVUB(0, 5, -2.5, 5.0, 0);
+  implications.addVUB(1, 5, 1.5, 0.0, 1);
+  implications.addVLB(2, 5, 1.5, 0.0, 2);
+  implications.addVUB(3, 5, -0.7, 2.5, 3);
+  implications.addVUB(4, 5, 0.5, 0.2, 4);
+
+  const HighsImplications::VarBound* vub0 = implications.getVubs(0).find(5);
+  REQUIRE(vub0 != nullptr);
+  REQUIRE(vub0->coef == -3.0);
+  REQUIRE(vub0->constant == 5.0);
+
+  const HighsImplications::VarBound* vub1 = implications.getVubs(1).find(5);
+  REQUIRE(vub1 != nullptr);
+  REQUIRE(vub1->coef == 1.0);
+  REQUIRE(vub1->constant == 0.0);
+
+  const HighsImplications::VarBound* vlb2 = implications.getVlbs(2).find(5);
+  REQUIRE(vlb2 != nullptr);
+  REQUIRE(vlb2->coef == 2.0);
+  REQUIRE(vlb2->constant == 0.0);
+
+  const HighsImplications::VarBound* vub3 = implications.getVubs(3).find(5);
+  REQUIRE(vub3 != nullptr);
+  REQUIRE(vub3->coef == -1.0);
+  REQUIRE(vub3->constant == 2.0);
+
+  REQUIRE(implications.getVubs(4).find(5) == nullptr);
+
+  HighsTaskExecutor::shutdown(true);
+}
+
+TEST_CASE("test-transform-column-bound-rounding",
+          "[highs_test_presolve_rules]") {
+  // the integer column z is replaced by z = 2 * z' + 1. its variable bounds
+  // and implied bounds are transformed and then rounded
+  //
+  // row 0: z - 6 * y <= 2    ->   z' <= 3 * y + 0.5     ->   z' <= 3 * y
+  //                               y = 0 implies z' <= 0.5  ->   z' <= 0
+  // row 1: z - 4 * y >= 0    ->   z' >= 2 * y - 0.5     ->   z' >= 2 * y
+  //                               y = 1 implies z' >= 1.5  ->   z' >= 2
+  // row 2: z - y2 <= 3       ->   z' <= 0.5 * y2 + 1    ->   z' <= 1 (removed)
+  // z integer in [0, 9], y and y2 binary
+  HighsLp lp;
+  lp.num_col_ = 3;
+  lp.num_row_ = 3;
+  lp.sense_ = ObjSense::kMinimize;
+  lp.col_cost_ = {0, 0, 0};
+  lp.col_lower_ = {0, 0, 0};
+  lp.col_upper_ = {9, 1, 1};
+  lp.integrality_.assign(lp.num_col_, HighsVarType::kInteger);
+  lp.row_lower_ = {-kHighsInf, 0, -kHighsInf};
+  lp.row_upper_ = {2, kHighsInf, 3};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 3;
+  lp.a_matrix_.num_row_ = 3;
+  lp.a_matrix_.start_ = {0, 3, 5, 6};
+  lp.a_matrix_.index_ = {0, 1, 2, 0, 1, 2};
+  lp.a_matrix_.value_ = {1, 1, 1, -6, -4, -1};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  mipsolver.mipdata_->setupDomainPropagation();
+
+  // variable bounds and implications from rows 0, 1 and 2 (normally added by
+  // probing)
+  HighsImplications& implications = mipsolver.mipdata_->implications;
+  implications.addVUB(0, 1, 6.0, 2.0, 0);
+  implications.addVLB(0, 1, 4.0, 0.0, 1);
+  implications.addVUB(0, 2, 1.0, 3.0, 2);
+  REQUIRE(implications.getVubs(0).find(2) != nullptr);
+  // y = 0 implies z <= 2
+  implications.addImplication(1, 0, 0,
+                              HighsImplications::Implication{-kHighsInf, 2.0});
+  // y = 1 implies z >= 4
+  implications.addImplication(1, 1, 0,
+                              HighsImplications::Implication{4.0, kHighsInf});
+
+  presolve::HighsPostsolveStack& postsolve_stack =
+      mipsolver.mipdata_->postSolveStack;
+
+  presolve::HPresolve presolve;
+  presolve.setInput(mipsolver, -1);
+  REQUIRE(presolve.okSetupPresolveDataStructures());
+  presolve.presolveTestTransformColumn(postsolve_stack, 0, 2.0, 1.0);
+
+  const HighsImplications::VarBound* vub = implications.getVubs(0).find(1);
+  REQUIRE(vub != nullptr);
+  REQUIRE(vub->coef == 3.0);
+  REQUIRE(vub->constant == 0.0);
+
+  const HighsImplications::VarBound* vlb = implications.getVlbs(0).find(1);
+  REQUIRE(vlb != nullptr);
+  REQUIRE(vlb->coef == 2.0);
+  REQUIRE(vlb->constant == 0.0);
+
+  REQUIRE(implications.getVubs(0).find(2) == nullptr);
+
+  const HighsImplications::Implication* implicDown =
+      implications.getImplications(1, 0).find(0);
+  REQUIRE(implicDown != nullptr);
+  REQUIRE(implicDown->lb == -kHighsInf);
+  REQUIRE(implicDown->ub == 0.0);
+
+  const HighsImplications::Implication* implicUp =
+      implications.getImplications(1, 1).find(0);
+  REQUIRE(implicUp != nullptr);
+  REQUIRE(implicUp->lb == 2.0);
+  REQUIRE(implicUp->ub == kHighsInf);
+
+  HighsTaskExecutor::shutdown(true);
+}
+
+TEST_CASE("test-implied-integer-bound-rounding",
+          "[highs_test_presolve_rules]") {
+  // the continuous column w is scaled, w = 0.5 * z, and z is then converted to
+  // an implied integer (as in rowPresolve). the variable bound and the implied
+  // bound are not rounded by the transformation, since z is still continuous,
+  // but by the conversion
+  //
+  // row 0: w - 1.25 * y <= 0.5   ->   z <= 2.5 * y + 1      ->   z <= 2 * y + 1
+  //                                   y = 1 implies z <= 3.5  ->   z <= 3
+  // w continuous in [0, 10], y binary
+  HighsLp lp;
+  lp.num_col_ = 2;
+  lp.num_row_ = 1;
+  lp.sense_ = ObjSense::kMinimize;
+  lp.col_cost_ = {0, 0};
+  lp.col_lower_ = {0, 0};
+  lp.col_upper_ = {10, 1};
+  lp.integrality_ = {HighsVarType::kContinuous, HighsVarType::kInteger};
+  lp.row_lower_ = {-kHighsInf};
+  lp.row_upper_ = {0.5};
+  lp.a_matrix_.format_ = MatrixFormat::kColwise;
+  lp.a_matrix_.num_col_ = 2;
+  lp.a_matrix_.num_row_ = 1;
+  lp.a_matrix_.start_ = {0, 1, 2};
+  lp.a_matrix_.index_ = {0, 0};
+  lp.a_matrix_.value_ = {1, -1.25};
+
+  highs::parallel::initialize_scheduler(1);
+
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.passModel(lp);
+
+  HighsCallback callback(&highs);
+  const HighsOptions& options = highs.getOptions();
+  HighsSolution solution;
+  HighsProfiling profiling;
+
+  HighsMipSolver mipsolver(callback, options, lp, solution);
+  mipsolver.timer_.start();
+  profiling.initialize(mipsolver.timer_, true, true);
+  mipsolver.setProfiling(&profiling);
+  mipsolver.mipdata_ =
+      std::unique_ptr<HighsMipSolverData>(new HighsMipSolverData(mipsolver));
+  mipsolver.mipdata_->init();
+  mipsolver.mipdata_->setupDomainPropagation();
+
+  // variable bound and implication from row 0 (normally added by probing)
+  HighsImplications& implications = mipsolver.mipdata_->implications;
+  implications.addVUB(0, 1, 1.25, 0.5, 0);
+  // y = 1 implies w <= 1.75
+  implications.addImplication(1, 1, 0,
+                              HighsImplications::Implication{-kHighsInf, 1.75});
+
+  presolve::HighsPostsolveStack& postsolve_stack =
+      mipsolver.mipdata_->postSolveStack;
+
+  presolve::HPresolve presolve;
+  presolve.setInput(mipsolver, -1);
+  REQUIRE(presolve.okSetupPresolveDataStructures());
+  presolve.presolveTestTransformColumn(postsolve_stack, 0, 0.5, 0.0);
+
+  const HighsImplications::VarBound* vub = implications.getVubs(0).find(1);
+  REQUIRE(vub != nullptr);
+  REQUIRE(vub->coef == 2.5);
+  REQUIRE(vub->constant == 1.0);
+
+  const HighsImplications::Implication* implic =
+      implications.getImplications(1, 1).find(0);
+  REQUIRE(implic != nullptr);
+  REQUIRE(implic->ub == 3.5);
+
+  presolve.presolveTestConvertImpliedInteger(0);
+  REQUIRE(mipsolver.model_->integrality_[0] == HighsVarType::kImplicitInteger);
+
+  vub = implications.getVubs(0).find(1);
+  REQUIRE(vub != nullptr);
+  REQUIRE(vub->coef == 2.0);
+  REQUIRE(vub->constant == 1.0);
+
+  implic = implications.getImplications(1, 1).find(0);
+  REQUIRE(implic != nullptr);
+  REQUIRE(implic->ub == 3.0);
+
+  HighsTaskExecutor::shutdown(true);
+}
+
 TEST_CASE("test-probing-inherited-clique-table",
           "[highs_test_presolve_rules]") {
   // see issue #3707: a sub-MIP starts with the clique table of its parent.

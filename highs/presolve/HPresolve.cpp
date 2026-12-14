@@ -2091,7 +2091,9 @@ HPresolve::Result HPresolve::transformColumn(
     double constant) {
   // replace column x by x = scale * x' + constant
   if (mipsolver != nullptr)
-    mipsolver->mipdata_->implications.columnTransformed(col, scale, constant);
+    mipsolver->mipdata_->implications.columnTransformed(
+        col, scale, constant,
+        model->integrality_[col] != HighsVarType::kContinuous);
 
   // entries of a binary x in the clique table would refer to x, not to x'. a
   // non-binary x is kept, since x' may be binary (colPresolve shift)
