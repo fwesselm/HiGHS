@@ -3334,3 +3334,82 @@ TEST_CASE("presolve-scaled-row-activity-infeasible",
     solve(highs, presolve, HighsModelStatus::kOptimal, 67573.0 / 4096.0);
   }
 }
+
+TEST_CASE("MIP-node-queue-nodes-fixing", "[highs_test_mip_solver]") {
+  // clique pruning prunes the open nodes that fix two binary columns to given
+  // values. looser bounds and bounds on general integer columns do not fix a
+  // column. node k has depth k + 1, so it has tree weight 2^-k and the pruned
+  // weight shows which nodes were pruned.
+  auto lower = [](HighsInt col, double val) {
+    return HighsDomainChange{val, col, HighsBoundType::kLower};
+  };
+  auto upper = [](HighsInt col, double val) {
+    return HighsDomainChange{val, col, HighsBoundType::kUpper};
+  };
+
+  HighsNodeQueue nodequeue;
+  nodequeue.setNumCol(3);
+  // node 0: x0 = 1, x1 = 1
+  nodequeue.emplaceNode({lower(0, 1), lower(1, 1)}, {}, 1.0, 1.0, 1);
+  // node 1: x0 = 1, x1 = 0
+  nodequeue.emplaceNode({lower(0, 1), upper(1, 0)}, {}, 1.0, 1.0, 2);
+  // node 2: x0 = 0, x1 = 1
+  nodequeue.emplaceNode({upper(0, 0), lower(1, 1)}, {}, 1.0, 1.0, 3);
+  // node 3: x0 = 1, lower bound 0 on x1
+  nodequeue.emplaceNode({lower(0, 1), lower(1, 0)}, {}, 1.0, 1.0, 4);
+  // node 4: x1 = 1, x0 = 1
+  nodequeue.emplaceNode({lower(1, 1), lower(0, 1)}, {}, 1.0, 1.0, 5);
+  // node 5: x0 = 0, x1 = 0
+  nodequeue.emplaceNode({upper(0, 0), upper(1, 0)}, {}, 1.0, 1.0, 6);
+  // node 6: x0 = 1, upper bound 1 on x1
+  nodequeue.emplaceNode({lower(0, 1), upper(1, 1)}, {}, 1.0, 1.0, 7);
+  // node 7: x0 = 1, lower bound 2 on x2
+  nodequeue.emplaceNode({lower(0, 1), lower(2, 2)}, {}, 1.0, 1.0, 8);
+  REQUIRE(nodequeue.numNodes() == 8);
+
+  // nodes 0 and 4, with the columns in either order
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(1, 1, 0, 1)) ==
+          1.0 + 0.0625);
+  REQUIRE(nodequeue.numNodes() == 6);
+  REQUIRE(nodequeue.numNodesUp(0) == 4);
+  REQUIRE(nodequeue.numNodesUp(1) == 2);
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 1, 1)) == 0.0);
+
+  // nodes 1, 2 and 5
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 1, 0)) == 0.5);
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 0, 1, 1)) == 0.25);
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 0, 1, 0)) ==
+          0.03125);
+
+  // nodes 3, 6 and 7 fix only x0
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 2, 1)) == 0.0);
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 1, 0)) == 0.0);
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 1, 1)) == 0.0);
+  REQUIRE(nodequeue.numNodes() == 3);
+}
+
+TEST_CASE("MIP-node-queue-prune-range-end", "[highs_test_mip_solver]") {
+  // node 0 stores a looser upper bound 5 on x1 before fixing it to 0, so the
+  // range of upper bound 0 on x1 ends at node 0's entry for upper bound 5.
+  // pruning node 0 erases that entry.
+  auto lower = [](HighsInt col, double val) {
+    return HighsDomainChange{val, col, HighsBoundType::kLower};
+  };
+  auto upper = [](HighsInt col, double val) {
+    return HighsDomainChange{val, col, HighsBoundType::kUpper};
+  };
+
+  HighsNodeQueue nodequeue;
+  nodequeue.setNumCol(2);
+  // node 0: x0 = 1, upper bound 5 on x1, then x1 = 0
+  nodequeue.emplaceNode({lower(0, 1), upper(1, 5), upper(1, 0)}, {}, 1.0, 1.0,
+                        1);
+  // node 1: x0 = 1, x1 = 0
+  nodequeue.emplaceNode({lower(0, 1), upper(1, 0)}, {}, 1.0, 1.0, 2);
+
+  REQUIRE(static_cast<double>(nodequeue.pruneNodesFixing(0, 1, 1, 0)) ==
+          1.0 + 0.5);
+  REQUIRE(nodequeue.numNodes() == 0);
+  REQUIRE(nodequeue.numNodesUp(0) == 0);
+  REQUIRE(nodequeue.numNodesDown(1) == 0);
+}

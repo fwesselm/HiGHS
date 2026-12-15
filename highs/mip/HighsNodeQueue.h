@@ -12,9 +12,11 @@
 #include <cassert>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <queue>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "lp_data/HConst.h"
@@ -135,9 +137,24 @@ class HighsNodeQueue {
     }
   };
 
-  using NodeSet = std::set<std::pair<double, int64_t>,
-                           std::less<std::pair<double, int64_t>>,
-                           NodesetAllocator<std::pair<double, int64_t>>>;
+  // node sets are ordered by (bound value, node), so the keys below come before
+  // and after all nodes with the given bound value
+  struct NodeSet : std::set<std::pair<double, int64_t>,
+                            std::less<std::pair<double, int64_t>>,
+                            NodesetAllocator<std::pair<double, int64_t>>> {
+    explicit NodeSet(const allocator_type& allocator) : set(allocator) {}
+
+    // first entry with bound >= val
+    const_iterator firstWithBoundAtLeast(double val) const {
+      return lower_bound(std::make_pair(val, int64_t{-1}));
+    }
+
+    // first entry with bound > val
+    const_iterator firstWithBoundAbove(double val) const {
+      return upper_bound(
+          std::make_pair(val, std::numeric_limits<int64_t>::max()));
+    }
+  };
 
   struct OpenNode {
     std::vector<HighsDomainChange> domchgstack;
@@ -229,6 +246,11 @@ class HighsNodeQueue {
 
   void unlink(int64_t node);
 
+  // open nodes whose domain changes fix binary column col1 to val1 and binary
+  // column col2 to val2, in increasing order
+  std::vector<int64_t> getNodesFixing(HighsInt col1, HighsInt val1,
+                                      HighsInt col2, HighsInt val2) const;
+
  public:
   void setOptimalityLimit(double optimality_limit) {
     this->optimality_limit = optimality_limit;
@@ -254,29 +276,10 @@ class HighsNodeQueue {
     return colUpperNodesPtr.get()[col].size();
   }
 
-  int64_t numNodesUp(HighsInt col, double val) const {
-    assert(numCol > col);
-    auto colLowerNodes = colLowerNodesPtr.get();
-    auto it = colLowerNodes[col].upper_bound(std::make_pair(val, kHighsIInf));
-    if (it == colLowerNodes[col].begin()) return colLowerNodes[col].size();
-    return std::distance(it, colLowerNodes[col].end());
-  }
-
-  int64_t numNodesDown(HighsInt col, double val) const {
-    assert(numCol > col);
-    auto colUpperNodes = colUpperNodesPtr.get();
-    auto it = colUpperNodes[col].lower_bound(std::make_pair(val, -1));
-    if (it == colUpperNodes[col].end()) return colUpperNodes[col].size();
-    return std::distance(colUpperNodes[col].begin(), it);
-  }
-
-  const NodeSet& getUpNodes(HighsInt col) const {
-    return colLowerNodesPtr.get()[col];
-  }
-
-  const NodeSet& getDownNodes(HighsInt col) const {
-    return colUpperNodesPtr.get()[col];
-  }
+  // prunes the open nodes whose domain changes fix binary column col1 to val1
+  // and binary column col2 to val2, and returns the pruned tree weight
+  HighsCDouble pruneNodesFixing(HighsInt col1, HighsInt val1, HighsInt col2,
+                                HighsInt val2);
 
   double pruneInfeasibleNodes(HighsDomain& globaldomain, double feastol);
 

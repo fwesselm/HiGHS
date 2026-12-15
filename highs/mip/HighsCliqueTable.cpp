@@ -984,61 +984,12 @@ void HighsCliqueTable::addClique(const HighsMipSolver& mipsolver,
         bool iscover = processNewEdge(globaldom, cliquevars[i], cliquevars[j]);
         if (globaldom.infeasible()) return false;
 
-        if (!mipsolver.mipdata_->nodequeue.empty()) {
-          const auto& v1Nodes =
-              cliquevars[i].val == 1
-                  ? mipsolver.mipdata_->nodequeue.getUpNodes(cliquevars[i].col)
-                  : mipsolver.mipdata_->nodequeue.getDownNodes(
-                        cliquevars[i].col);
-          const auto& v2Nodes =
-              cliquevars[j].val == 1
-                  ? mipsolver.mipdata_->nodequeue.getUpNodes(cliquevars[j].col)
-                  : mipsolver.mipdata_->nodequeue.getDownNodes(
-                        cliquevars[j].col);
-
-          if (!v1Nodes.empty() && !v2Nodes.empty()) {
-            // general integer variables can become binary during the search
-            // and the cliques might be discovered. That means we need to take
-            // care here, since the set of nodes branched upwards or downwards
-            // are not necessarily containing domain changes setting the
-            // variables to the corresponding clique value but could be
-            // redundant bound changes setting the upper bound to u >= 1 or
-            // the lower bound to l <= 0.
-
-            // itV1 will point to the first node where v1 is fixed to val and
-            // endV1 to the end of the range of such nodes. Same for
-            // itV2/endV2 with v2.
-            auto itV1 = v1Nodes.lower_bound(std::make_pair(
-                static_cast<double>(cliquevars[i].val), kHighsIInf));
-            auto endV1 = v1Nodes.upper_bound(std::make_pair(
-                static_cast<double>(cliquevars[i].val), kHighsIInf));
-            auto itV2 = v2Nodes.lower_bound(std::make_pair(
-                static_cast<double>(cliquevars[j].val), kHighsIInf));
-            auto endV2 = v2Nodes.upper_bound(std::make_pair(
-                static_cast<double>(cliquevars[j].val), kHighsIInf));
-
-            if (itV1 != endV1 && itV2 != endV2 &&
-                (itV1->second <= std::prev(endV2)->second ||
-                 itV2->second <= std::prev(endV1)->second)) {
-              // node ranges overlap, check for nodes that can be pruned
-              while (itV1 != endV1 && itV2 != endV2) {
-                if (itV1->second < itV2->second) {
-                  ++itV1;
-                } else if (itV2->second < itV1->second) {
-                  ++itV2;
-                } else {
-                  // if (!mipsolver.submip)
-                  //   printf("node %d can be pruned\n", itV2->second);
-                  HighsInt prunedNode = itV2->second;
-                  ++itV1;
-                  ++itV2;
-                  mipsolver.mipdata_->pruned_treeweight +=
-                      mipsolver.mipdata_->nodequeue.pruneNode(prunedNode);
-                }
-              }
-            }
-          }
-        }
+        // open nodes that fix both variables to their clique values are
+        // infeasible
+        mipsolver.mipdata_->pruned_treeweight +=
+            mipsolver.mipdata_->nodequeue.pruneNodesFixing(
+                cliquevars[i].col, cliquevars[i].val, cliquevars[j].col,
+                cliquevars[j].val);
 
         if (iscover) {
           for (HighsInt k = 0; k != numcliquevars; ++k) {

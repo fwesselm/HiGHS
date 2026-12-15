@@ -241,13 +241,11 @@ void HighsNodeQueue::checkGlobalBounds(HighsInt col, double lb, double ub,
   auto colLowerNodes = colLowerNodesPtr.get();
   auto colUpperNodes = colUpperNodesPtr.get();
 
-  auto prunestart =
-      colLowerNodes[col].lower_bound(std::make_pair(ub + feastol, -1));
+  auto prunestart = colLowerNodes[col].firstWithBoundAtLeast(ub + feastol);
   for (auto it = prunestart; it != colLowerNodes[col].end(); ++it)
     delnodes.insert(it->second);
 
-  auto pruneend =
-      colUpperNodes[col].upper_bound(std::make_pair(lb - feastol, kHighsIInf));
+  auto pruneend = colUpperNodes[col].firstWithBoundAbove(lb - feastol);
   for (auto it = colUpperNodes[col].begin(); it != pruneend; ++it)
     delnodes.insert(it->second);
 
@@ -306,6 +304,51 @@ double HighsNodeQueue::pruneInfeasibleNodes(HighsDomain& globaldomain,
   } while (numchgs != globaldomain.getDomainChangeStack().size());
 
   return double(treeweight);
+}
+
+std::vector<int64_t> HighsNodeQueue::getNodesFixing(HighsInt col1,
+                                                    HighsInt val1,
+                                                    HighsInt col2,
+                                                    HighsInt val2) const {
+  // a lower bound of 1 fixes a binary column to 1 and an upper bound of 0
+  // fixes it to 0. a general integer column that became binary during the
+  // search can also have looser bounds stored, which these ranges exclude.
+  // nodes are ordered only within one bound value, so the ranges must not
+  // span several values.
+  const NodeSet& nodes1 =
+      val1 == 1 ? colLowerNodesPtr.get()[col1] : colUpperNodesPtr.get()[col1];
+  const NodeSet& nodes2 =
+      val2 == 1 ? colLowerNodesPtr.get()[col2] : colUpperNodesPtr.get()[col2];
+  auto it1 = nodes1.firstWithBoundAtLeast(val1);
+  auto end1 = nodes1.firstWithBoundAbove(val1);
+  auto it2 = nodes2.firstWithBoundAtLeast(val2);
+  auto end2 = nodes2.firstWithBoundAbove(val2);
+
+  std::vector<int64_t> fixingNodes;
+  while (it1 != end1 && it2 != end2) {
+    if (it1->second < it2->second) {
+      ++it1;
+    } else if (it2->second < it1->second) {
+      ++it2;
+    } else {
+      fixingNodes.push_back(it1->second);
+      ++it1;
+      ++it2;
+    }
+  }
+  return fixingNodes;
+}
+
+HighsCDouble HighsNodeQueue::pruneNodesFixing(HighsInt col1, HighsInt val1,
+                                              HighsInt col2, HighsInt val2) {
+  if (empty()) return 0.0;
+
+  // the nodes are collected first, since pruning a node erases its entries
+  // from the node sets
+  HighsCDouble treeweight = 0.0;
+  for (int64_t node : getNodesFixing(col1, val1, col2, val2))
+    treeweight += pruneNode(node);
+  return treeweight;
 }
 
 double HighsNodeQueue::pruneNode(int64_t nodeId) {
