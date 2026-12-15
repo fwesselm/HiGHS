@@ -411,6 +411,14 @@ HPresolve::Result HPresolve::detectParallelRowsAndCols(
 
           presolveCliqueTable.eliminateCol(col);
 
+          // variable bounds and implications on the merged column, and those
+          // that use it as the binary, are stale now. they are not removed
+          // here: both columns are no longer linearly transformable, so
+          // HighsImplications::rebuild drops them in the next call to
+          // shrinkProblem, and all readers (probing, enumeration and the
+          // variable bound aggregation) run after prepareProbing, which calls
+          // shrinkProblem
+
           // change bounds
           HPRESOLVE_CHECKED_CALL(changeColBounds(col, mergeLower, mergeUpper));
 
