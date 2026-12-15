@@ -95,7 +95,7 @@ HPresolve::Result HPresolve::presolveTestTransformColumn(
   return transformColumn(postsolve_stack, col, scale, constant);
 }
 HPresolve::Result HPresolve::presolveTestConvertImpliedInteger(HighsInt col) {
-  return static_cast<Result>(convertImpliedInteger(col, -1, true));
+  return static_cast<Result>(convertImpliedInteger(col, true));
 }
 HPresolve::Result HPresolve::presolveTestSubstitute(
     HighsPostsolveStack& postsolve_stack, HighsInt substcol, HighsInt staycol,

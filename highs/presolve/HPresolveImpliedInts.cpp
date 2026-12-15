@@ -143,7 +143,6 @@ HPresolve::StatusResult HPresolve::isImpliedInteger(HighsInt col) const {
 }
 
 HPresolve::StatusResult HPresolve::convertImpliedInteger(HighsInt col,
-                                                         HighsInt row,
                                                          bool skipInputChecks) {
   // return if column was deleted
   if (colDeleted[col]) return StatusResult(false);
@@ -158,20 +157,7 @@ HPresolve::StatusResult HPresolve::convertImpliedInteger(HighsInt col,
   }
 
   // convert to implied integer
-  model->integrality_[col] = HighsVarType::kImplicitInteger;
-
-  // round implications and variable bounds on the column
-  if (mipsolver != nullptr)
-    mipsolver->mipdata_->implications.roundColumnBounds(col);
-
-  if (row != -1) {
-    // use row index supplied by caller (e.g. singleton)
-    ++rowsizeImplInt[row];
-  } else {
-    // iterate over rows
-    for (const HighsSliceNonzero& nonzero : getColumnVector(col))
-      ++rowsizeImplInt[nonzero.index()];
-  }
+  changeColIntegrality(col, HighsVarType::kImplicitInteger);
 
   // Potentially strengthen existing bound using implied bounds
   // If not done then there may be a stronger fractional

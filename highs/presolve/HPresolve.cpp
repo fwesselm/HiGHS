@@ -1600,6 +1600,31 @@ HPresolve::Result HPresolve::changeColBounds(HighsInt col, double newLower,
   return Result::kOk;
 }
 
+void HPresolve::changeColIntegrality(HighsInt col, HighsVarType newType) {
+  const HighsVarType oldType = model->integrality_[col];
+  if (newType == oldType) return;
+
+  // update the number of integer and implied integer columns in the rows
+  for (const HighsSliceNonzero& nonzero : getColumnVector(col)) {
+    if (oldType == HighsVarType::kInteger)
+      rowsizeInteger[nonzero.index()]--;
+    else if (oldType == HighsVarType::kImplicitInteger)
+      rowsizeImplInt[nonzero.index()]--;
+    if (newType == HighsVarType::kInteger)
+      rowsizeInteger[nonzero.index()]++;
+    else if (newType == HighsVarType::kImplicitInteger)
+      rowsizeImplInt[nonzero.index()]++;
+  }
+
+  model->integrality_[col] = newType;
+
+  // implications and variable bounds stored while the column was continuous
+  // are not rounded, so round them now that it is integral
+  if (mipsolver != nullptr && oldType == HighsVarType::kContinuous &&
+      newType != HighsVarType::kContinuous)
+    mipsolver->mipdata_->implications.roundColumnBounds(col);
+}
+
 HPresolve::Result HPresolve::checkColBounds(HighsInt col, bool* isFixed) {
   assert(!colDeleted[col]);
   double boundDiff = model->col_upper_[col] - model->col_lower_[col];
@@ -2536,8 +2561,7 @@ HPresolve::Result HPresolve::singletonCol(HighsPostsolveStack& postsolve_stack,
 
   // check if variable is implied integer
   if (mipsolver != nullptr)
-    HPRESOLVE_CHECKED_CALL(
-        static_cast<Result>(convertImpliedInteger(col, row)));
+    HPRESOLVE_CHECKED_CALL(static_cast<Result>(convertImpliedInteger(col)));
 
   // dual fixing
   if (this->allow_rule_[kPresolveRuleDualFixing]) {
@@ -2971,7 +2995,7 @@ HPresolve::Result HPresolve::rowPresolve(HighsPostsolveStack& postsolve_stack,
                   transformColumn(postsolve_stack, continuousCol, scale, 0.0));
 
               HPRESOLVE_CHECKED_CALL(static_cast<Result>(
-                  convertImpliedInteger(continuousCol, -1, true)));
+                  convertImpliedInteger(continuousCol, true)));
 
               if (intScale != 1.0) scaleStoredRow(row, intScale, true);
             }
@@ -4874,11 +4898,7 @@ HPresolve::Result HPresolve::substitute(HighsInt substcol, HighsInt staycol,
   // column if it is substituting an integral column
   if (model->integrality_[substcol] == HighsVarType::kInteger &&
       model->integrality_[staycol] == HighsVarType::kImplicitInteger) {
-    model->integrality_[staycol] = HighsVarType::kInteger;
-    for (const HighsSliceNonzero& nonzero : getColumnVector(staycol)) {
-      ++rowsizeInteger[nonzero.index()];
-      --rowsizeImplInt[nonzero.index()];
-    }
+    changeColIntegrality(staycol, HighsVarType::kInteger);
   }
 
   // substitute the column in each row where it occurs

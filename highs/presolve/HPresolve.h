@@ -349,7 +349,7 @@ class HPresolve {
 
   StatusResult isImpliedInteger(HighsInt col) const;
 
-  StatusResult convertImpliedInteger(HighsInt col, HighsInt row = -1,
+  StatusResult convertImpliedInteger(HighsInt col,
                                      bool skipInputChecks = false);
 
   bool isLowerImplied(HighsInt col) const;
@@ -429,6 +429,8 @@ class HPresolve {
   Result changeColLower(HighsInt col, double newLower);
 
   Result changeColBounds(HighsInt col, double newLower, double newUpper);
+
+  void changeColIntegrality(HighsInt col, HighsVarType newType);
 
   Result checkColBounds(HighsInt col, bool* isFixed = nullptr);
 

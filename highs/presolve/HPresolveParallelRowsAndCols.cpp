@@ -390,7 +390,7 @@ HPresolve::Result HPresolve::detectParallelRowsAndCols(
               model->integrality_[duplicateCol] != HighsVarType::kInteger &&
               model->integrality_[col] == HighsVarType::kInteger;
           if (rowsizeIntReduction)
-            model->integrality_[col] = HighsVarType::kContinuous;
+            changeColIntegrality(col, HighsVarType::kContinuous);
 
           markChangedCol(col);
 
@@ -431,10 +431,6 @@ HPresolve::Result HPresolve::detectParallelRowsAndCols(
             HighsInt colpos = coliter;
             HighsInt colrow = Arow[coliter];
 
-            // if an integer column was merged into a continuous one make
-            // sure to update the integral rowsize
-            if (rowsizeIntReduction) rowsizeInteger[colrow] -= 1;
-
             coliter = Anext[coliter];
 
             unlink(colpos);
@@ -455,7 +451,7 @@ HPresolve::Result HPresolve::detectParallelRowsAndCols(
                                          HighsVarType::kImplicitInteger) {
             StatusResult impliedInteger = isImpliedInteger(col);
             HPRESOLVE_CHECKED_CALL(static_cast<Result>(impliedInteger));
-            if (impliedInteger) convertImpliedInteger(col, -1, true);
+            if (impliedInteger) convertImpliedInteger(col, true);
           }
           break;
       }
