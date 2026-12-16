@@ -314,6 +314,7 @@ enum PresolveRuleType : int {
   kPresolveRuleInitialSweep,
   kPresolveRuleFourierMotzkin,
   kPresolveRuleWeaklyDominatedCol,
+  kPresolveRuleKnapsack,
   kPresolveRuleImplAwareConstrPropagation,
   kPresolveRuleMax = kPresolveRuleImplAwareConstrPropagation,
   kPresolveRuleLastAllowOff = kPresolveRuleMax,
